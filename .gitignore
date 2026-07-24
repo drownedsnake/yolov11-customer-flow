@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+
+# Model weights
+*.pt
+*.pth
+*.onnx
+*.t7
+*.caffemodel
+yolov11_weight/
+deep_sort/deep_sort/deep/checkpoint/
+
+# Videos and generated data
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.xlsx
+*.xls
+图像处理后的数据保存文档/
+outputs/
+runs/
+LOGS/
+
+# OS
+.DS_Store
+Thumbs.db
