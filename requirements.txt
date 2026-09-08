@@ -1,12 +1,8 @@
 easydict
-matplotlib
-motmetrics
 numpy
-onnxruntime-gpu
 opencv-python
 openpyxl
 pandas
-Pillow
 PyYAML
 scipy
 torch
