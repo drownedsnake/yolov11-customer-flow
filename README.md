@@ -1,53 +1,51 @@
-# YOLOv11 Customer Flow
+# YOLOv11 客流方向计数
 
-基于 YOLOv11、DeepSORT 和 ONNX Runtime 的视频客流检测与跟踪项目。
-
-## 功能
-
-- YOLOv11 人员检测
-- DeepSORT 跨帧目标跟踪
-- 自定义计数线与通行方向统计
-- ONNX 属性分类
-- 多进程批量处理与 Excel 导出
+基于 YOLOv11 与 DeepSORT 统计人员穿越自定义计数线的方向和数量，并输出每段视频的耗时指标。项目不进行性别推断。
 
 ## 安装
 
-建议使用 Python 3.10–3.12，并根据 CUDA 版本安装对应的 PyTorch。
+建议使用 Python 3.10–3.12，并按照本机 CUDA 版本安装 PyTorch。
 
 ```bash
 python -m venv .venv
-.venv\\Scripts\\activate
+.venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-## 模型文件
-
-模型权重和业务数据未提交到 GitHub。运行前请准备：
+准备权重：
 
 ```text
-yolov11_weight/
-  yolo11n.pt
-  yolo11m.pt
-deep_sort/deep_sort/deep/checkpoint/
-  ckpt.t7
-model/
-  resnet50_last.onnx
-  gender_net.caffemodel
-  gender_deploy.prototxt
+yolov11_weight/yolo11n.pt
+deep_sort/deep_sort/deep/checkpoint/ckpt.t7
 ```
 
-YOLO 权重可通过 Ultralytics 官方渠道获取。其余模型请使用有合法授权的来源。
+无可用 CUDA 时自动使用 CPU。
 
-## 使用
-
-编辑 `multi-process.py` 中的视频目录、时间、计数线和输出文件名，然后运行：
+## 运行
 
 ```bash
-python multi-process.py
+python multi-process.py --video-dir "D:\videos\20260404" --start-time "2026-04-04T11:51:00" --line "900,720,1900,800" --workers 2 --output "outputs\2026-04-04.xlsx"
 ```
 
-## 注意
+视频按完整路径排序，每个视频都会被处理。每个视频使用自己的计数状态，并根据视频序号计算时间。输出包含正向、反向、总过线数、已处理帧数、视频时长、处理耗时和实时系数。GPU 显存不足时减少 `--workers`。
 
-- 默认优先使用 CUDA；CPU 环境需要调整 DeepSORT 的 `use_cuda` 配置。
-- 视频、Excel、权重和运行输出均由 `.gitignore` 排除。
-- 建议后续把硬编码路径和运行参数迁移到配置文件或命令行参数。
+## 人工评测
+
+复制 `ground_truth.example.csv`，逐段填写人工观察的正向和反向过线数：
+
+```bash
+python evaluate_counts.py --predictions outputs/2026-04-04.xlsx --ground-truth ground_truth.csv
+```
+
+评测输出两个方向的绝对误差和计数误差率。建议覆盖正常、遮挡、多人并行、折返、弱光和斜线场景。
+
+## 计数定义
+
+- 正向：目标中心从计数线叉积为负的一侧移动到正的一侧。
+- 反向：目标中心从正侧移动到负侧。
+- 同一个跟踪 ID 每个方向最多计数一次，可记录一次折返。
+- `total_crossings` 代表过线事件数，不代表画面中出现过的不同人数。
+
+## 已知限制
+
+DeepSORT 在长时间遮挡后可能重新分配 ID，因此仍可能重复计数；跳帧过多可能漏掉快速过线。请用固定的未调参视频集比较配置，并同时报告硬件、权重、置信度与跳帧数。
