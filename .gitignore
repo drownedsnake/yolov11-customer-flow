@@ -32,3 +32,8 @@ LOGS/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local recordings and model downloads
+*.m4v
+models/
+ground_truth.csv

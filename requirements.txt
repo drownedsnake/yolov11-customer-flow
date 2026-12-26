@@ -1,10 +1,8 @@
-easydict
-numpy
-opencv-python
-openpyxl
-pandas
-PyYAML
-scipy
-torch
-torchvision
-ultralytics
+# CPU runtime and one-time ONNX builder, Python 3.11 / 3.12
+numpy==2.2.6
+opencv-python-headless==4.12.0.88
+openpyxl==3.1.5
+Pillow==12.2.0
+lap==0.5.12
+onnxruntime==1.24.4
+onnx==1.21.0
