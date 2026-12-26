@@ -60,7 +60,7 @@ def build():
             except subprocess.CalledProcessError:
                 if attempt == 2:
                     raise
-    license_path = next(SITE.glob("ultralytics-*.dist-info/**/LICENSE*"))
+    license_path = next(p for p in SITE.glob("ultralytics-*.dist-info/**/LICENSE*") if p.is_file())
     shutil.copyfile(license_path, APP / "models" / "AGPL-3.0.txt")
     with tempfile.TemporaryDirectory() as tmp:
         os.environ.update(YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false", YOLO_CONFIG_DIR=tmp,

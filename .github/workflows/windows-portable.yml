@@ -35,3 +35,6 @@ jobs:
           if-no-files-found: error
           compression-level: 5
           retention-days: 14
+      - name: Exercise portable GUI, video decoding, offline training and ONNX reload
+        working-directory: dist/Flow26
+        run: .\python\python.exe -s -B windows\smoke_portable.py
