@@ -1,113 +1,70 @@
-name: Publish verified Flow26 Windows build
+name: Verify and update the Windows download helper
 on:
   push:
     branches: [codex/local-yolo26]
     paths: ['.github/workflows/publish-flow26.yml']
 permissions: {}
-concurrency:
-  group: publish-flow26-v1-0-0
-  cancel-in-progress: false
 env:
   TAG: flow26-v1.0.0
-  SOURCE: d699d3f17b51ffd6c3aaee12a044a553e60869b9
   ZIP: Flow26-GPU-Windows-x64.zip
   SHA256: 75d795f3391cf6c9162889ee4a0bb3072cc324b237d3fa1d6b8489bdde7b3800
 jobs:
-  release:
-    if: github.repository == 'drownedsnake/yolov11-customer-flow' && github.event.before == 'e6865c92c6f67d3e57f2e83a57c22944190d62b1'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  verify-download:
+    if: github.repository == 'drownedsnake/yolov11-customer-flow' && github.event.before == '1f310319ce2f4cee789bbb93eaa75f16d721e8ca'
+    runs-on: windows-latest
+    timeout-minutes: 20
     permissions:
       contents: write
-      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Resolve the draft of this specific build
+      - name: Download the public volumes, assemble and verify on Windows
+        shell: pwsh
+        run: |
+          mkdir check
+          python -c "import pathlib; p=pathlib.Path; p('check/Download-Flow26.cmd').write_bytes(p('windows/Download-Flow26.cmd').read_text(encoding='ascii').replace(chr(10), chr(13)+chr(10)).encode('ascii'))"
+          cd check
+          cmd.exe /d /c "call Download-Flow26.cmd <nul"
+          if ($LASTEXITCODE -ne 0) { throw 'Download helper failed' }
+          python -c "import hashlib,os; f=open(os.environ['ZIP'],'rb'); h=hashlib.file_digest(f,'sha256').hexdigest(); print(h); assert h==os.environ['SHA256']"
+          if ($LASTEXITCODE -ne 0) { throw 'ZIP verification failed' }
+      - name: Update only the verified helper and its checksum for this release
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
+        working-directory: check
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > list.json
-          jq -c '.[] | select(.draft) | {id,tag_name,target_commitish,html_url,assets:(.assets | length)}' list.json
-          jq -e --arg tag "$TAG" --arg sum "$SHA256" '
-            [.[] | select(.draft and (.body | contains($sum)) and
-            (.tag_name == $tag or (.html_url | endswith("untagged-c0cf3cc666be5bc5cedd"))))] |
-            if length == 1 then .[0] else error("Expected one matching draft") end' list.json > draft.json
-          rid=$(jq -er '.id' draft.json)
-          echo "RID=$rid" >> "$GITHUB_ENV"
-      - name: Fetch the successful Windows build and verify every file
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51888904378" |
-            jq -e --arg sha "$SOURCE" '.head_sha == $sha and .conclusion == "success"'
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17889082893" |
-            jq -e --arg sha "$SOURCE" --arg sum "sha256:$SHA256" \
-              '.expired == false and .workflow_run.id == 51888904378 and .workflow_run.head_sha == $sha and .digest == $sum'
-          curl -fsSL --retry 3 --proto '=https' -H "Authorization: Bearer $GH_TOKEN" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17889082893/zip" -o "$ZIP"
-          echo "$SHA256  $ZIP" | sha256sum -c -
-          unzip -tq "$ZIP"
-          unzip -Z1 "$ZIP" > manifest
-          for f in Flow26.exe gpu/torch/lib/torch_cuda.dll gpu/torch/lib/cudnn64_9.dll python/Lib/site-packages/torch/lib/torch_cpu.dll models/yolo26n.pt models/flow26n-person.onnx; do
-            grep -Fx "Flow26/$f" manifest
-          done
-      - name: Split the original bytes and prepare the Windows download helper
-        run: |
-          set -euo pipefail
-          mkdir uploads
-          split -b 1600000000 -d --numeric-suffixes=1 -a 3 "$ZIP" "uploads/$ZIP."
-          sed 's/\r$//;s/$/\r/' windows/Download-Flow26.cmd > uploads/Download-Flow26.cmd
-          (
-            cd uploads
-            test "$(stat -c%s "$ZIP.001")" = 1600000000
-            test "$(stat -c%s "$ZIP.002")" = 1593175095
-            test "$(cat "$ZIP.001" "$ZIP.002" | sha256sum | cut -d ' ' -f1)" = "$SHA256"
-            sha256sum Download-Flow26.cmd "$ZIP.001" "$ZIP.002" > SHA256SUMS.txt
-            echo "$SHA256  $ZIP" >> SHA256SUMS.txt
-          )
-      - name: Verify and upload the assets to the draft, then publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          endpoint="repos/$GITHUB_REPOSITORY/releases/$RID"
-          for f in uploads/*; do
-            name=$(basename "$f")
-            sum=$(sha256sum "$f" | cut -d ' ' -f1)
-            bytes=$(stat -c%s "$f")
-            echo "Verifying $name $bytes $sum"
-            if jq -e --arg name "$name" '.assets[] | select(.name == $name)' draft.json > result.json; then
-              echo "Checking previously uploaded file"
-            else
-              curl -fsS --show-error --proto '=https' --max-time 800 -X POST -T "$f" \
-                -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
-                "https://uploads.github.com/$endpoint/assets?name=$name" > result.json
-            fi
-            jq -e --arg name "$name" --arg sum "sha256:$sum" --argjson n "$bytes" \
-              'select(.name == $name and .state == "uploaded" and .size == $n and .digest == $sum) | {name,size,digest}' result.json
-          done
-          gh api "$endpoint" > staged.json
-          jq -e --arg sum "$SHA256" '(.body | contains($sum)) and .draft == true and (.assets | length) == 4' staged.json
-          gh api --method PATCH "$endpoint" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=false \
-            --jq '{url:.html_url,draft:.draft,files:[.assets[].browser_download_url]}'
-  verify-download:
-    needs: release
-    runs-on: windows-latest
-    timeout-minutes: 20
-    permissions: {}
-    steps:
-      - name: Download the public helper on Windows and reconstruct the original ZIP
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > release.json
+          python - <<'PY'
+          import json,hashlib,os,pathlib
+          data=json.loads(pathlib.Path('release.json').read_text(encoding='utf-8-sig'))
+          assert data['id']==497998582 and not data['draft'] and not data['immutable']
+          files={a['name']:a for a in data['assets']}
+          assert files['Download-Flow26.cmd']['digest']=='sha256:04aa1ccc6e2d5f23ff26c22081b6d2a47cb4c562ff9c303d3ca1e7a38e712e69'
+          assert files['SHA256SUMS.txt']['digest']=='sha256:0720250b62c12b27c409366d208258baa5ec33ab91d408c3a0ad0e26d4ab5480'
+          checksum=hashlib.sha256(pathlib.Path('Download-Flow26.cmd').read_bytes()).hexdigest()
+          lines=[checksum+'  Download-Flow26.cmd']
+          for part in ['001','002']:
+              name=os.environ['ZIP']+'.'+part
+              with open(name,'rb') as f:
+                  val=hashlib.file_digest(f,'sha256').hexdigest()
+              assert files[name]['digest']=='sha256:'+val
+              lines.append(val+'  '+name)
+          lines.append(os.environ['SHA256']+'  '+os.environ['ZIP'])
+          pathlib.Path('SHA256SUMS.txt').write_bytes(('\n'.join(lines)+'\n').encode('ascii'))
+          print(lines)
+          PY
+          gh release upload "$TAG" Download-Flow26.cmd SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Retrieve the updated script over the public link and verify reuse
+        working-directory: check
         shell: pwsh
         run: |
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/Download-Flow26.cmd"
-          curl.exe -fsSL --retry 4 --retry-all-errors $url -o Download-Flow26.cmd
-          if ($LASTEXITCODE -ne 0) { throw 'Could not download helper' }
-          cmd.exe /d /c "call Download-Flow26.cmd <nul"
-          if ($LASTEXITCODE -ne 0) { throw 'Download helper failed' }
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $env:ZIP).Hash
-          if ($hash -ne $env:SHA256) { throw 'Wrong ZIP digest' }
-          Write-Host "Public release download matches the original Windows build. $hash"
+          curl.exe -fsSL --retry 4 --retry-all-errors "$url" -o Public.cmd
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot retrieve release asset' }
+          python -c "from pathlib import Path; assert Path('Public.cmd').read_bytes()==Path('Download-Flow26.cmd').read_bytes()"
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected helper version' }
+          cmd.exe /d /c "call Public.cmd <nul"
+          if ($LASTEXITCODE -ne 0) { throw 'Public link smoke test failed' }

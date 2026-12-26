@@ -59,7 +59,7 @@ exit /b 0
 :verify
 call :length "%~1" 3193175095 || exit /b 1
 echo Checking SHA-256. This may take a minute...
-"%PS%" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ((Get-FileHash -LiteralPath '%~1' -Algorithm SHA256).Hash -ne '%SHA%') { throw 'SHA-256 mismatch. Do not extract this file.' }" || exit /b 1
+"%PS%" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $stream=[IO.File]::OpenRead([IO.Path]::Combine($PWD.Path,'%~1')); $hasher=[Security.Cryptography.SHA256]::Create(); try { $actual=[BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-','') } finally { $stream.Dispose(); $hasher.Dispose() }; if ($actual -ne '%SHA%') { throw 'SHA-256 mismatch. Do not extract this file.' }" || exit /b 1
 exit /b 0
 
 :publish
