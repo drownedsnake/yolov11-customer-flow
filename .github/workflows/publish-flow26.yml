@@ -14,7 +14,7 @@ env:
   SHA256: 75d795f3391cf6c9162889ee4a0bb3072cc324b237d3fa1d6b8489bdde7b3800
 jobs:
   release:
-    if: github.repository == 'drownedsnake/yolov11-customer-flow' && github.event.before == 'd699d3f17b51ffd6c3aaee12a044a553e60869b9'
+    if: github.repository == 'drownedsnake/yolov11-customer-flow' && github.event.before == 'e6865c92c6f67d3e57f2e83a57c22944190d62b1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -24,6 +24,19 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Resolve the draft of this specific build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > list.json
+          jq -c '.[] | select(.draft) | {id,tag_name,target_commitish,html_url,assets:(.assets | length)}' list.json
+          jq -e --arg tag "$TAG" --arg sum "$SHA256" '
+            [.[] | select(.draft and (.body | contains($sum)) and
+            (.tag_name == $tag or (.html_url | endswith("untagged-c0cf3cc666be5bc5cedd"))))] |
+            if length == 1 then .[0] else error("Expected one matching draft") end' list.json > draft.json
+          rid=$(jq -er '.id' draft.json)
+          echo "RID=$rid" >> "$GITHUB_ENV"
       - name: Fetch the successful Windows build and verify every file
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,31 +69,30 @@ jobs:
             sha256sum Download-Flow26.cmd "$ZIP.001" "$ZIP.002" > SHA256SUMS.txt
             echo "$SHA256  $ZIP" >> SHA256SUMS.txt
           )
-      - name: Stage the release, verify all remote digests and publish
+      - name: Verify and upload the assets to the draft, then publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "The release or tag already exists. Leaving it untouched."
-            exit 1
-          fi
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
-            --title "Flow26 v1.0.0 · Windows x64 本地视频训练与客流计数" \
-            --notes-file windows/RELEASE.md
-          rid=$(gh api "repos/$GITHUB_REPOSITORY/releases" | jq -er --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft == true) | .id')
-          echo "Release ID $rid"
-          gh release upload "$TAG" uploads/*
-          gh api "repos/$GITHUB_REPOSITORY/releases/$rid" > staged.json
-          jq -e --arg tag "$TAG" --arg sha "$GITHUB_SHA" \
-            '.tag_name == $tag and .target_commitish == $sha and .draft == true and (.assets | length) == 4' staged.json
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$RID"
           for f in uploads/*; do
+            name=$(basename "$f")
             sum=$(sha256sum "$f" | cut -d ' ' -f1)
-            jq -e --arg name "$(basename "$f")" --arg sum "sha256:$sum" --argjson n "$(stat -c%s "$f")" \
-              '.assets[] | select(.name == $name and .state == "uploaded" and .size == $n and .digest == $sum) | {name, size, digest}' staged.json
+            bytes=$(stat -c%s "$f")
+            echo "Verifying $name $bytes $sum"
+            if jq -e --arg name "$name" '.assets[] | select(.name == $name)' draft.json > result.json; then
+              echo "Checking previously uploaded file"
+            else
+              curl -fsS --show-error --proto '=https' --max-time 800 -X POST -T "$f" \
+                -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+                "https://uploads.github.com/$endpoint/assets?name=$name" > result.json
+            fi
+            jq -e --arg name "$name" --arg sum "sha256:$sum" --argjson n "$bytes" \
+              'select(.name == $name and .state == "uploaded" and .size == $n and .digest == $sum) | {name,size,digest}' result.json
           done
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" -F draft=false --jq .html_url
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+          gh api "$endpoint" > staged.json
+          jq -e --arg sum "$SHA256" '(.body | contains($sum)) and .draft == true and (.assets | length) == 4' staged.json
+          gh api --method PATCH "$endpoint" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=false \
             --jq '{url:.html_url,draft:.draft,files:[.assets[].browser_download_url]}'
   verify-download:
     needs: release
