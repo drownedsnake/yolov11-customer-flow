@@ -2,9 +2,15 @@
 
 从本地录像统计穿越指定线段的正向和反向次数，输出 Excel 汇总和逐次过线明细。默认使用单类 YOLO26n 行人检测模型、ONNX Runtime 和短时多人跟踪。视频留在本机，便携包在本地完成预标注、训练、验证和计数，不做身份或性别识别。
 
+## Windows 完整包下载
+
+**[一键获取 Download-Flow26.cmd](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v1.0.0/Download-Flow26.cmd)** · [Flow26 v1.0.0 发布页及手动分卷下载](https://github.com/drownedsnake/yolov11-customer-flow/releases/tag/flow26-v1.0.0)
+
+在可写入的空文件夹双击该脚本，自动下载两卷并合并为 `Flow26-GPU-Windows-x64.zip`（3.19 GB）。脚本核对完整 ZIP 的 SHA-256 后即可解压。也可将两卷与脚本放到同一目录离线合并。正式包在 Releases 中持续提供。
+
 ## Windows 启动
 
-- 使用便携包时先完整解压到可写目录，双击 `Flow26.exe`。新版完整包内含 Python 3.12、PyTorch 2.9.1 的 CPU 与 CUDA 12.8 两套运行库、torchvision 0.24.1、YOLO26n 训练初始权重和行人预标注模型。首次启动和训练均可断网，无需单独安装 Python、CUDA Toolkit 或 cuDNN。建议预留 12 GB 可用空间，另计视频及项目数据。若启动报错，可通过 `start.cmd` 查看诊断信息。
+- 使用便携包时先完整解压到可写目录，双击 `Flow26.exe`。新版完整包内含 Python 3.12、PyTorch 2.9.1 的 CPU 与 CUDA 12.8 两套运行库、torchvision 0.24.1、YOLO26n 训练初始权重和行人预标注模型。首次启动和训练均可断网，无需单独安装 Python、CUDA Toolkit 或 cuDNN。建议预留 15 GB 可用空间，另计视频及项目数据。若启动报错，可通过 `start.cmd` 查看诊断信息。
 - 使用 GitHub 源码时先装带 Tk 和 py 启动器的 Python 3.12 x64，解压源码后双击 `start.cmd`。首次联网安装依赖、获取校验过的训练初始权重并构建行人模型。源码版在检测到 NVIDIA 驱动时会自动尝试一次 CUDA 环境构建。已有模型时，放到 `models/flow26n-person.onnx` 即可跳过构建。
 - 点击“选择视频”，在画面上依次点出门口两端。绿色箭头指向正向一侧，橙色指向反向一侧。按“交换方向”可调换，确认后点“开始检测”并选择 Excel 保存位置。
 
