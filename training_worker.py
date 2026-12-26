@@ -18,21 +18,26 @@ def main(run):
     sys.addaudithook(offline)
     options = json.loads((run / "config.json").read_text(encoding="utf-8"))
     gpu_lib = Path(__file__).resolve().parent / "gpu"
-    if options["device"] != "cpu" and (gpu_lib / "ready").is_file():
+    use_gpu = options["device"] == "cuda"
+    if use_gpu and (gpu_lib / "torch").is_dir():
         sys.path.insert(0, str(gpu_lib))
     import torch
+    if use_gpu:
+        if not torch.cuda.is_available():
+            raise RuntimeError("显卡初始化失败。")
+        # Bind before Ultralytics normalizes visible devices to logical index 0.
+        torch.cuda.set_device(0)
+        name = torch.cuda.get_device_name(0)
+    else:
+        name = "CPU"
+    report("训练设备 · " + name)
     from ultralytics import YOLO, settings
     from ultralytics.models.yolo.detect import DetectionTrainer
     from train_local import check_base
 
     settings.update({k: False for k in ("sync", "clearml", "comet", "dvc", "mlflow", "raytune",
                                          "tensorboard", "wandb") if k in settings})
-    device = options["device"]
-    if device == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA 不可用，请运行 enable-gpu.cmd 或选 CPU。")
-    use_gpu = device != "cpu" and torch.cuda.is_available()
     torch.set_num_threads(min(4, torch.get_num_threads()))
-    report("训练设备 · " + (torch.cuda.get_device_name(0) if use_gpu else "CPU"))
     base = check_base()
 
     class PersonTrainer(DetectionTrainer):
@@ -86,7 +91,8 @@ def main(run):
         raise RuntimeError("导出模型的输出包含异常数值，未切换模型。")
     count = len(detector.detect(frame, 0.25))
     info = dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(), output_shape=list(output.shape),
-                validation_image=image_path.name, detections=count, device="cuda" if use_gpu else "cpu")
+                validation_image=image_path.name, detections=count, device=options["device"],
+                device_name=name, requested_device=options["requested_device"])
     (run / "verified.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
     report(f"已通过本地推理检查 · 验证集首张抽查识别 {count} 人。请用未参与训练的录像核对计数。")
 

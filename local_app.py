@@ -147,7 +147,7 @@ class App:
         devices = ["CPU"]
         if "CUDAExecutionProvider" in get_available_providers():
             devices.append("CUDA")
-        self.device = self.field(panel, "运算设备", "CPU", devices)
+        self.device = self.field(panel, "计数设备", "CPU", devices)
         self.anchor = self.field(panel, "计数位置", "框中心", ["框中心", "脚点"])
         self.conf = self.field(panel, "置信度", "0.25")
         self.stride = self.field(panel, "帧间隔", "1")

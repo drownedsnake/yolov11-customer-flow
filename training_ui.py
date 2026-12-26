@@ -1,6 +1,5 @@
 """Local video import, person-box review and YOLO training in one Tk window."""
 
-import os
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -11,6 +10,8 @@ from PIL import Image, ImageTk
 
 from local_app import FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit
 from video_dataset import extract_videos, list_samples, save_labels
+
+AUTO_DEVICE = "内置自动加速，优先用 NVIDIA 显卡，不可用时使用 CPU。"
 
 
 def open_training(root, on_ready, weights=None):
@@ -78,8 +79,6 @@ class Training:
         header.pack(fill="x", padx=16, pady=12)
         ttk.Label(header, text="本地模型训练", font=(FONT, -21, "bold")).pack(side="left")
         self.button(header, "新建 / 打开项目", self.choose_project).pack(side="right")
-        if os.name == "nt":
-            self.button(header, "显卡训练环境", self.setup_gpu).pack(side="right", padx=(0, 8))
         self.path = tk.StringVar(value="选择独立文件夹，保存样本、标注和模型")
         ttk.Entry(header, textvariable=self.path, state="readonly").pack(side="left", fill="x", expand=True, padx=16)
         self.settings(window)
@@ -93,31 +92,15 @@ class Training:
         self.controls.append(button)
         return button
 
-    def field(self, panel, label, default, choices=None):
+    def field(self, panel, label, default):
         row = ttk.Frame(panel)
         row.pack(fill="x", pady=3)
         ttk.Label(row, text=label).pack(side="left")
         value = tk.StringVar(value=default)
-        if choices:
-            entry = ttk.Combobox(row, values=choices, state="readonly", width=8, textvariable=value)
-        else:
-            entry = ttk.Entry(row, width=10, textvariable=value)
+        entry = ttk.Entry(row, width=10, textvariable=value)
         entry.pack(side="right", ipady=2)
         self.controls.append(entry)
         return value
-
-    def setup_gpu(self):
-        script = Path(__file__).resolve().with_name("enable-gpu.cmd")
-        if (script.parent / "gpu" / "ready").is_file():
-            messagebox.showinfo("显卡训练", "已安装 NVIDIA 训练环境。训练时选择 auto 或 cuda。", parent=self.win)
-        elif messagebox.askyesno("启用 NVIDIA 训练",
-              "CPU 训练已内置。安装显卡训练组件需联网下载数 GB，请预留 12 GB 空间并确保已安装 NVIDIA 驱动。继续吗？",
-              parent=self.win):
-            try:
-                os.startfile(str(script))
-                self.log("请等安装窗口提示成功后再使用显卡训练。")
-            except OSError as exc:
-                messagebox.showerror("无法启动安装程序", str(exc), parent=self.win)
 
     def settings(self, window):
         panel = ttk.Frame(window)
@@ -132,7 +115,9 @@ class Training:
         self.epochs = self.field(panel, "训练轮数", "30")
         self.imgsz = self.field(panel, "图像尺寸", "640")
         self.batch = self.field(panel, "批大小", "4")
-        self.device = self.field(panel, "运算设备", "auto", ("auto", "cpu", "cuda"))
+        self.device_status = tk.StringVar(value=AUTO_DEVICE)
+        ttk.Label(panel, textvariable=self.device_status, foreground=MUTED,
+                  wraplength=212).pack(anchor="w", pady=(3, 0))
         self.include = tk.BooleanVar(value=False)
         check = ttk.Checkbutton(panel, text="同时使用未审核的预标注", variable=self.include)
         check.pack(anchor="w", pady=(7, 4))
@@ -185,10 +170,19 @@ class Training:
             self.canvas.bind(f"<{key}>", lambda event, b=button: b.invoke())
 
     def log(self, message):
+        message = message.strip()
+        if not message:
+            return
+        # Keep the worker's actual choice visible as the epoch log scrolls.
+        if self.task == "train" and message.startswith("训练设备 · "):
+            self.device_status.set(" · ".join(message.split(" · ", 2)[:2]))
+        at_end = self.output.yview()[1] >= 0.999
         self.output.configure(state="normal")
-        self.output.insert("end", message.rstrip() + "\n")
-        self.output.delete("1.0", "end-400lines linestart")
-        self.output.see("end")
+        self.output.insert("end", message + "\n")
+        if self.task == "extract":
+            self.output.delete("1.0", "end-400lines linestart")
+        if at_end:
+            self.output.see("end")
         self.output.configure(state="disabled")
 
     def refresh(self):
@@ -402,11 +396,13 @@ class Training:
         ):
             return
         self.start("train", self.project, epochs=epochs, imgsz=imgsz, batch=batch,
-                   device=self.device.get(), include_unreviewed=include)
+                   device="auto", include_unreviewed=include)
 
     def start(self, task, project, **options):
         self.task, self.target, self.stop = task, project, threading.Event()
         self.drag = None
+        self.device_status.set(AUTO_DEVICE)
+        self.output.see("end")
         self.refresh()
         self.log({"train": "正在准备训练…", "extract": "正在导入视频…", "open": "正在读取项目…"}[task])
         threading.Thread(target=run_task, args=(task, project, options, self.stop, self.events),

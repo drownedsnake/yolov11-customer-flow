@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from urllib.request import urlopen
@@ -43,6 +44,110 @@ def _cancel(stop):
         raise InterruptedError("训练已停止。原有模型和已保存的标注保持不变。")
 
 
+def _run_child(binary, script, run, argument, env, log, stop, report=None, timeout=None):
+    """Keep the UI and CPU runtime alive even if a vendor DLL crashes or hangs."""
+    cmd = [str(binary), "-s", "-u", "-B", str(HOME / script), str(argument)]
+    deadline = time.monotonic() + timeout if timeout else None
+    with log.open("wb") as stream, (run / "progress.txt").open(
+            "w+", encoding="utf-8", errors="replace") as events:
+        child = subprocess.Popen(cmd, cwd=run, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=stream, stderr=subprocess.STDOUT,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            while child.poll() is None:
+                _cancel(stop)
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("显卡试算超时")
+                if report:
+                    for message in events:
+                        report(message.strip())
+                try:
+                    child.wait(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    pass
+            _cancel(stop)
+            if report:
+                for message in events:
+                    report(message.strip())
+            return child.returncode
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+
+
+def _select_device(request, binary, run, env, report, stop):
+    if request == "cpu":
+        return dict(device="cpu", name="CPU", reason="命令行指定 CPU")
+    report("正在检测 NVIDIA 显卡并试算训练梯度…")
+    probe = run / "probe.json"
+    try:
+        exitcode = _run_child(binary, "gpu_probe.py", run, probe, env, run / "probe.log",
+                              stop, timeout=90)
+        if exitcode:
+            raise RuntimeError(f"显卡检测进程退出，代码 {exitcode}")
+        decision = json.loads(probe.read_text(encoding="utf-8"))
+        if decision["device"] == "cuda":
+            index = decision["index"]
+            if type(index) is not int or index < 0 or not decision["name"]:
+                raise ValueError("显卡编号或名称无效")
+            # Respect existing device masks (including GPU UUIDs) when pinning one card.
+            mask = env.get("CUDA_VISIBLE_DEVICES")
+            decision["visible"] = mask.split(",")[index].strip() if mask else str(index)
+            report(f"显卡试算通过 · {decision['name']} · 可用显存 {decision['free_bytes'] / 1024**3:.1f} GB")
+            return decision
+        reason = decision["reason"]
+    except InterruptedError:
+        raise
+    except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
+        reason = f"显卡检测未完成（{exc}）"
+    if request == "cuda":
+        raise RuntimeError(f"{reason}。本次指定了 CUDA，未开始训练。")
+    report(f"{reason.rstrip('。')}，自动使用 CPU。")
+    return dict(device="cpu", name="CPU", reason=reason)
+
+
+def _train_worker(binary, run, options, decision, env, report, stop):
+    log = run / "train.log"
+    for attempt in range(2):
+        _cancel(stop)
+        options.update(device=decision["device"], hardware=decision)
+        (run / "config.json").write_text(json.dumps(options, indent=2, ensure_ascii=False), encoding="utf-8")
+        child_env = dict(env, CUDA_VISIBLE_DEVICES=decision.get("visible", "-1"))
+        code = _run_child(binary, "training_worker.py", run, run, child_env, log, stop, report)
+        _cancel(stop)
+        if code == 0:
+            break
+        # Retry only during GPU startup / first epoch. Never overwrite saved checkpoints,
+        # re-run a later export, or retry an explicitly requested CUDA-only job.
+        if (attempt == 0 and options["requested_device"] == "auto" and decision["device"] == "cuda"
+                and not (run / "run" / "weights" / "last.pt").exists()
+                and not (run / "run" / "weights" / "best.pt").exists()):
+            report("显卡在首轮保存前出错，自动改用 CPU 从头训练。显卡日志已保留。")
+            backup = run / "gpu-attempt"
+            backup.mkdir()
+            for file in ("run", "train.log", "config.json", "progress.txt"):
+                if (run / file).exists():
+                    (run / file).rename(backup / file)
+            decision = dict(device="cpu", name="CPU", reason=f"GPU 训练进程退出，代码 {code}")
+            continue
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 3000))
+            lines = stream.read().decode("utf-8", "replace").strip().splitlines()
+        detail = lines[-1][:380] if lines else f"进程退出码 {code}"
+        if "out of memory" in detail.lower():
+            detail = "显存或内存不足，请减小批量或图像尺寸。"
+        raise RuntimeError(f"训练未完成。{detail}\n日志位于 {log}")
+    result = run / "run" / "weights" / "best.onnx"
+    if not result.is_file() or not (run / "verified.json").is_file():
+        raise RuntimeError(f"未生成通过检查的模型。请查看 {log}")
+    return result
+
+
 def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
                   include_unreviewed=False, progress=None, stop=None):
     """Run PyTorch in a private process so cancellation releases all memory."""
@@ -74,58 +179,20 @@ def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
         raise
     _cancel(stop)
     train_n, val_n = (len(list((data.parent / "images" / part).glob("*.jpg"))) for part in ("train", "val"))
-    options = dict(epochs=epochs, imgsz=imgsz, batch=batch, device=device, train_images=train_n,
+    options = dict(epochs=epochs, imgsz=imgsz, batch=batch, requested_device=device,
+                   train_images=train_n,
                    val_images=val_n, include_unreviewed=include_unreviewed, base_sha256=BASE_HASH)
-    (run / "config.json").write_text(json.dumps(options, indent=2), encoding="utf-8")
     report(f"训练 {train_n} 张，验证 {val_n} 张。正在启动本地训练进程…")
     binary = Path(sys.executable)
     if binary.name.lower() == "pythonw.exe":
         binary = binary.with_name("python.exe")
-    cmd = [str(binary), "-s", "-u", "-B", str(HOME / "training_worker.py"), str(run)]
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", YOLO_OFFLINE="true",
                YOLO_AUTOINSTALL="false", YOLO_CONFIG_DIR=str(run / ".settings"), MPLBACKEND="Agg",
                MPLCONFIGDIR=str(run / ".mpl"), OMP_NUM_THREADS=str(min(4, os.cpu_count() or 1)))
     for key in ("ULTRALYTICS_API_KEY", "PYTHONPATH", "PYTHONHOME", "RANK", "LOCAL_RANK", "WORLD_SIZE"):
         env.pop(key, None)
-    log = run / "train.log"
-    status = run / "progress.txt"
-    status.touch()
-    with log.open("wb") as stream, status.open(encoding="utf-8", errors="replace") as events:
-        child = subprocess.Popen(cmd, cwd=run, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=stream, stderr=subprocess.STDOUT,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        try:
-            while child.poll() is None:
-                _cancel(stop)
-                for message in events:
-                    report(message.strip())
-                try:
-                    child.wait(timeout=0.3)
-                except subprocess.TimeoutExpired:
-                    pass
-            for message in events:
-                report(message.strip())
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-    _cancel(stop)
-    if child.returncode:
-        with log.open("rb") as stream:
-            stream.seek(max(0, log.stat().st_size - 3000))
-            lines = stream.read().decode("utf-8", "replace").strip().splitlines()
-        detail = lines[-1][:380] if lines else f"进程退出码 {child.returncode}"
-        if "out of memory" in detail.lower():
-            detail = "显存或内存不足，请减小批量或图像尺寸。"
-        raise RuntimeError(f"训练未完成。{detail}\n日志位于 {log}")
-    result = run / "run" / "weights" / "best.onnx"
-    if not result.is_file() or not (run / "verified.json").is_file():
-        raise RuntimeError(f"未生成通过检查的模型。请查看 {log}")
-    return result
+    decision = _select_device(device, binary, run, env, report, stop)
+    return _train_worker(binary, run, options, decision, env, report, stop)
 
 
 def main():

@@ -4,8 +4,8 @@
 
 ## Windows 启动
 
-- 使用便携包时先完整解压到可写目录，双击 `Flow26.exe`。包内含 Windows x64 CPU 训练和推理环境、训练初始权重、预标注模型。若启动报错，可通过 `start.cmd` 查看诊断信息。
-- 使用 GitHub 源码时先装带 Tk 和 py 启动器的 Python 3.12 x64，解压源码后双击 `start.cmd`。首次联网安装依赖、获取校验过的训练初始权重并构建行人模型，后续离线运行。已有模型时，放到 `models/flow26n-person.onnx` 即可跳过构建。
+- 使用便携包时先完整解压到可写目录，双击 `Flow26.exe`。新版完整包内含 Python 3.12、PyTorch 2.9.1 的 CPU 与 CUDA 12.8 两套运行库、torchvision 0.24.1、YOLO26n 训练初始权重和行人预标注模型。首次启动和训练均可断网，无需单独安装 Python、CUDA Toolkit 或 cuDNN。建议预留 12 GB 可用空间，另计视频及项目数据。若启动报错，可通过 `start.cmd` 查看诊断信息。
+- 使用 GitHub 源码时先装带 Tk 和 py 启动器的 Python 3.12 x64，解压源码后双击 `start.cmd`。首次联网安装依赖、获取校验过的训练初始权重并构建行人模型。源码版在检测到 NVIDIA 驱动时会自动尝试一次 CUDA 环境构建。已有模型时，放到 `models/flow26n-person.onnx` 即可跳过构建。
 - 点击“选择视频”，在画面上依次点出门口两端。绿色箭头指向正向一侧，橙色指向反向一侧。按“交换方向”可调换，确认后点“开始检测”并选择 Excel 保存位置。
 
 建议使用 Windows 10/11 x64 标准版，N 版需具备媒体功能。请勿直接在压缩包预览窗口中启动。检测模式会标记跟踪编号和计数点，只保存统计表。训练模式会在所选项目目录内保存抽帧图片、标注和各次训练产物。文件被 Excel 占用时可重新选择保存位置。
@@ -28,8 +28,17 @@
 | `training/<批次>/run/weights/best.onnx` | 可直接在主窗口加载的离线模型 |
 | `training/<批次>/run/results.csv` | 各轮检测指标。mAP 衡量检测表现，客流误差需另做过线评测 |
 | `training/<批次>/train.log` | 本次训练与导出的详细日志 |
+| `training/<批次>/config.json` | 实际训练设备及其选择原因，显卡训练还会记录显卡名称及试算时可用显存 |
+| `training/<批次>/verified.json` | 通过 ONNX 校验后的模型摘要及实际训练设备 |
 
-**NVIDIA 训练**  便携版默认离线用 CPU，无需安装。若已有 NVIDIA 驱动，可在训练窗口点击“显卡训练环境”或双击 `enable-gpu.cmd`，首次从 PyTorch 官方下载 CUDA 12.8 组件，需要网络并建议预留 12 GB。下载内容通过哈希校验和显卡计算测试后才启用。安装时无需改动系统 Python。安装后选 auto 或 cuda 即可训练，选 cpu 始终使用内置 CPU 环境。显卡训练和主窗的 ONNX 检测设备独立。
+### 自动选择训练设备
+
+点“开始训练”即可。程序在独立进程中检测 NVIDIA 驱动，逐张卡测试卷积、反向传播和 NMS。在通过测试的卡中，优先用可用显存最多的一张。训练窗口显示实际设备。无需选择显卡或设置 CUDA 路径。
+
+- 无合适的 NVIDIA 卡、驱动不可用、试算失败或超时，自动使用独立 CPU 环境。AMD 和 Intel 显卡在此版本中走 CPU。便携包不安装或修改系统级驱动。
+- 若 GPU 在保存第一轮权重前异常退出，默认保留 `gpu-attempt/` 日志并以 CPU 从头重试一次。手动停止不会重试。首轮权重已保存后出现异常，会保留现场并报错，不会静默从头重训。
+- 预标注、ONNX 导出验证和日常客流计数使用 CPU。命令行训练默认 `--device auto`，可用 `--device cpu` 强制 CPU 或 `--device cuda` 要求显卡可用。程序不会上传视频。
+- 开发者重建便携版时，将 `setup_gpu.py` 中通过 SHA-256 固定的两个 Windows wheel 的运行文件放入 `gpu/`，保留 Python 目录内的独立 CPU 版。可省略头文件和静态链接库。便携版不会调用该构建脚本。
 
 ## 命令行与源码安装
 
@@ -97,7 +106,7 @@ python -m unittest discover -s tests -v
 
 模型输入为 RGB、FP32、[1,3,640,640]，按比例缩放，空白填 114，像素除以 255。输出为 [1,5,8400]，依次为中心点 x/y、宽、高和行人分数。应用亦支持固定尺寸的单输出 YOLO 检测模型 [1,84,N] 或已解码的 [1,N,6]，后者按 x1,y1,x2,y2,分数,类别读取。
 
-## GPU 与旧版兼容
+## 可选的 GPU 推理与旧版兼容
 
 若需要 NVIDIA 加速 ONNX 检测，请在独立的源码环境中移除 `onnxruntime`，安装 `onnxruntime-gpu==1.24.4`，按 [官方兼容表](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html) 配置 CUDA 和 cuDNN，然后使用 `--device cuda`。运行库未能启用 CUDA 时会报错。
 

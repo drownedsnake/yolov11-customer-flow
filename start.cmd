@@ -5,6 +5,7 @@ set "PYTHONHOME="
 set "PYTHONPATH="
 set "PYTHONUTF8=1"
 if exist "python\python.exe" goto portable
+if exist "Flow26.exe" goto incomplete
 if exist ".venv\Scripts\python.exe" goto source
 py -3.12 -m venv .venv
 if errorlevel 1 goto needpython
@@ -24,6 +25,11 @@ if not exist "models\yolo26n.pt" (
     ".venv\Scripts\python.exe" train_local.py --prepare
     if errorlevel 1 goto failed
 )
+if not exist "gpu\torch\lib\torch_cuda.dll" if exist "%SystemRoot%\System32\nvcuda.dll" if not exist ".venv\cuda-attempted" (
+    ".venv\Scripts\python.exe" -s -B setup_gpu.py
+    if errorlevel 1 echo Could not set up CUDA for this source build. CPU training is available.
+    type nul > ".venv\cuda-attempted"
+)
 ".venv\Scripts\python.exe" -s local_app.py
 if errorlevel 1 goto failed
 exit /b 0
@@ -33,6 +39,9 @@ set "TK_LIBRARY=%CD%\python\tcl\tk8.6"
 "python\python.exe" -s -B local_app.py
 if errorlevel 1 goto failed
 exit /b 0
+:incomplete
+echo Please extract the entire portable ZIP to a local folder.
+goto failed
 :needpython
 echo Please install Python 3.12 x64 with Tk and the py launcher or use the Windows portable build.
 :failed
