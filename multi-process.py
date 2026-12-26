@@ -22,8 +22,7 @@ def parse_line(value):
 
 
 def run_worker(task):
-    index, video, key, args = task
-    start = args.start_time + timedelta(minutes=args.interval_minutes * index) if args.start_time else None
+    video, key, args = task
     if args.weight:
         from main_yolov11 import Passenger
         from model_loader import load_models
@@ -31,7 +30,7 @@ def run_worker(task):
         model, tracker = load_models(args.weight, args.weights_dir or "yolov11_weight")
         counter = Passenger(args.line, model, tracker, args.confidence, args.skip_frames, False)
         result = counter.process_video(str(video))
-        return dict(video=key, start_time=start.isoformat(sep=" ") if start else None,
+        return dict(video=key, start_time=None,
                     forward=result.forward, reverse=result.reverse,
                     total_crossings=result.forward + result.reverse, processed_frames=result.processed_frames,
                     video_seconds=round(result.video_seconds, 3), processing_seconds=round(result.processing_seconds, 3),
@@ -39,7 +38,24 @@ def run_worker(task):
                     model=f"YOLO11-{args.weight} + DeepSORT")
     return analyze_video(video, args.line, weights=args.weights, device=args.device,
                          confidence=args.confidence, skip_frames=args.skip_frames,
-                         anchor=args.anchor, margin=args.margin, start_time=start, video_key=key)
+                         anchor=args.anchor, margin=args.margin, video_key=key)
+
+
+def apply_timeline(rows, start_time, interval_minutes=None):
+    """Optionally place clips back-to-back by duration, maintaining input order."""
+    current = start_time
+    for index, row in enumerate(rows):
+        if interval_minutes is not None and start_time is not None:
+            current = start_time + timedelta(minutes=interval_minutes * index)
+        if current is None:
+            continue
+        row["start_time"] = current.isoformat(sep=" ")
+        for i, event in enumerate(row.get("events", [])):
+            if event[4] is not None:
+                instant = current + timedelta(seconds=event[4])
+                row["events"][i] = (*event[:5], instant.isoformat(sep=" ", timespec="milliseconds"), *event[6:])
+        seconds = row["video_seconds"]
+        current = current + timedelta(seconds=seconds) if seconds else None
 
 
 def main():
@@ -51,7 +67,7 @@ def main():
     parser.add_argument("--start-time", type=datetime.fromisoformat, help="e.g. 2026-04-04T11:51:00")
     parser.add_argument("--line", required=True, type=parse_line)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--interval-minutes", type=int, default=5)
+    parser.add_argument("--interval-minutes", type=int, help="Optional fixed start spacing instead of clip durations")
     parser.add_argument("--skip-frames", type=int, default=1)
     parser.add_argument("--confidence", type=float, default=0.25)
     parser.add_argument("--margin", type=float, default=3.0)
@@ -70,7 +86,7 @@ def main():
         parser.error("legacy mode uses automatic device, center anchor and fixed margin")
     if not args.weight:
         args.device = args.device or "cpu"
-    if min(args.workers, args.skip_frames) < 1 or args.interval_minutes < 0:
+    if min(args.workers, args.skip_frames) < 1 or (args.interval_minutes is not None and args.interval_minutes < 0):
         parser.error("workers and skip-frames must be positive, interval-minutes nonnegative")
     if not 0 < args.confidence <= 1 or not math.isfinite(args.margin) or args.margin < 0:
         parser.error("confidence must be in (0,1] and margin must be finite and nonnegative")
@@ -85,8 +101,8 @@ def main():
         parser.error("no video files found")
     if any(args.output.resolve() == v.resolve() for v in videos):
         parser.error("output cannot overwrite input")
-    tasks = [(i, v, v.relative_to(args.video_dir).as_posix() if args.video_dir else v.name, args)
-             for i, v in enumerate(videos)]
+    tasks = [(v, v.relative_to(args.video_dir).as_posix() if args.video_dir else v.name, args)
+             for v in videos]
     workers = min(args.workers, len(tasks), mp.cpu_count())
     try:
         if workers == 1:
@@ -94,6 +110,7 @@ def main():
         else:
             with mp.get_context("spawn").Pool(workers) as pool:
                 rows = pool.map(run_worker, tasks, chunksize=1)
+        apply_timeline(rows, args.start_time, args.interval_minutes)
         write_report(rows, args.output)
     except (OSError, ImportError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))

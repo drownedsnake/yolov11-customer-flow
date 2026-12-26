@@ -1,14 +1,35 @@
-# Flow26n · 本地客流计数
+# Flow26 · 本地视频训练与客流计数
 
-从本地录像统计穿越指定线段的正向和反向次数，输出 Excel 汇总和逐次过线明细。默认使用单类 YOLO26n 行人检测模型、ONNX Runtime 和短时多人跟踪。视频留在本机，默认流程不下载其他模型，不做身份或性别识别。
+从本地录像统计穿越指定线段的正向和反向次数，输出 Excel 汇总和逐次过线明细。默认使用单类 YOLO26n 行人检测模型、ONNX Runtime 和短时多人跟踪。视频留在本机，便携包在本地完成预标注、训练、验证和计数，不做身份或性别识别。
 
 ## Windows 启动
 
-- 使用便携包时先完整解压到可写目录，双击 `start.cmd`。包内含 Windows x64 CPU 运行环境及模型，无需另装 Python、PyTorch 或 DeepSORT 权重。
-- 使用 GitHub 源码时先装带 Tk 和 py 启动器的 Python 3.12 x64，解压源码后双击 `start.cmd`。首次联网安装依赖并构建行人模型，后续离线运行。已有模型时，放到 `models/flow26n-person.onnx` 即可跳过构建。
+- 使用便携包时先完整解压到可写目录，双击 `Flow26.exe`。包内含 Windows x64 CPU 训练和推理环境、训练初始权重、预标注模型。若启动报错，可通过 `start.cmd` 查看诊断信息。
+- 使用 GitHub 源码时先装带 Tk 和 py 启动器的 Python 3.12 x64，解压源码后双击 `start.cmd`。首次联网安装依赖、获取校验过的训练初始权重并构建行人模型，后续离线运行。已有模型时，放到 `models/flow26n-person.onnx` 即可跳过构建。
 - 点击“选择视频”，在画面上依次点出门口两端。绿色箭头指向正向一侧，橙色指向反向一侧。按“交换方向”可调换，确认后点“开始检测”并选择 Excel 保存位置。
 
-建议使用 Windows 10/11 x64 标准版，N 版需具备媒体功能。请勿直接在压缩包预览窗口中启动。桌面预览会标记跟踪编号和计数点，只保存统计表。文件被 Excel 占用时可重新选择保存位置。
+建议使用 Windows 10/11 x64 标准版，N 版需具备媒体功能。请勿直接在压缩包预览窗口中启动。检测模式会标记跟踪编号和计数点，只保存统计表。训练模式会在所选项目目录内保存抽帧图片、标注和各次训练产物。文件被 Excel 占用时可重新选择保存位置。
+
+## 用自己的录像训练
+
+1. 点主窗口的“视频训练”，在“新建 / 打开项目”选择独立的本地目录。建议将应用解压到 `D:\Flow26`，把项目放到 `D:\FlowData\一店` 等短路径。
+2. 点“导入视频并预标注”，可以多选不同长度的本地录像，无需剪辑或输入时间。程序先扫描实际帧数，再从头到尾均匀抽样。默认每段约每 2 秒一张，视频足够长时至少 8 张，每段最多 300 张。单帧或上限为 1 时只取首帧。重新导入相同内容会保留已保存的标注。
+3. 核对每张图里的所有人。左键拖框补漏，右键删除错误框，按回车或“确认并下一帧”保存。没有人的画面也可清空后确认。默认只使用确认过的画面，勾选“同时使用未审核的预标注”可能把误检或漏检也教给模型。
+4. 点“开始训练”。默认 30 轮、640 像素、批量 4。至少需要 4 张不同的有效画面并包含行人框，这只是启动下限。建议使用不同时间、光照、遮挡程度的录像，保留独立测试视频。多段视频优先整段隔离验证，单段按时间划分。
+5. 训练成功后会用一张验证图检查导出的 ONNX，自动切换模型，下一次启动仍会使用它。点“恢复默认”回到初始版，或点“选择 ONNX”重新启用任意一次训练成果。切换后请在相同计数线和未训练过的录像上复测。
+
+训练只更新行人检测器。跟踪、计数线与方向判断仍由本地程序处理。每次用官方基础权重和项目内本次选中的全部标注重新微调，先前训练结果保留。每段视频仅在项目中保存抽样图片，包含顾客画面的项目目录请妥善保管，不要上传到公开仓库。
+
+| 本地路径 | 内容 |
+| --- | --- |
+| `samples/` | 抽出的 JPEG 和逐张标注 JSON，支持关闭后继续审核 |
+| `training/<批次>/dataset/` | 本次使用的去重图片、YOLO 标签和数据集配置 |
+| `training/<批次>/run/weights/best.pt` | 按验证集表现选择的 PyTorch 模型 |
+| `training/<批次>/run/weights/best.onnx` | 可直接在主窗口加载的离线模型 |
+| `training/<批次>/run/results.csv` | 各轮检测指标。mAP 衡量检测表现，客流误差需另做过线评测 |
+| `training/<批次>/train.log` | 本次训练与导出的详细日志 |
+
+**NVIDIA 训练**  便携版默认离线用 CPU，无需安装。若已有 NVIDIA 驱动，可在训练窗口点击“显卡训练环境”或双击 `enable-gpu.cmd`，首次从 PyTorch 官方下载 CUDA 12.8 组件，需要网络并建议预留 12 GB。下载内容通过哈希校验和显卡计算测试后才启用。安装时无需改动系统 Python。安装后选 auto 或 cuda 即可训练，选 cpu 始终使用内置 CPU 环境。显卡训练和主窗的 ONNX 检测设备独立。
 
 ## 命令行与源码安装
 
@@ -16,7 +37,9 @@
 
 ```powershell
 py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu
 .venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe train_local.py --prepare
 .venv\Scripts\python.exe prepare_model.py
 .venv\Scripts\python.exe local_app.py
 ```
@@ -24,6 +47,9 @@ py -3.12 -m venv .venv
 下面的命令假设已激活虚拟环境。坐标以原始视频左上角为原点，右下角为宽高各减一。不同分辨率或不同机位应分别设线。
 
 ```powershell
+python train_local.py --project "D:\FlowData\一店" --videos "D:\videos\gate.mp4" "D:\videos\gate2.mp4"
+# 桌面确认标注后按需使用命令行训练
+python train_local.py --project "D:\FlowData\一店" --train --device auto
 python multi-process.py --video "D:\videos\gate.mp4" --line "200,540,1700,540" --output "outputs\gate.xlsx"
 python multi-process.py --video-dir "D:\videos\20260404" --start-time "2026-04-04T11:51:00" --interval-minutes 5 --line "900,720,1900,800" --workers 2 --output "outputs\2026-04-04.xlsx"
 ```
@@ -40,7 +66,7 @@ python multi-process.py --video-dir "D:\videos\20260404" --start-time "2026-04-0
 | `--workers` | 1 | 并行处理不同视频。每个进程独占一份模型，GPU 建议从 1 开始 |
 | `--device` | cpu | 仅配置了 GPU 运行环境时可选 cuda |
 | `--weights` | models/flow26n-person.onnx | 自选可信的本地 ONNX 文件，类别 0 须为行人 |
-| `--start-time` | 空 | 首段起始时间。后续按排序序号乘 `--interval-minutes` 推算，默认间隔 5 分钟 |
+| `--start-time` | 空 | 首段起始时间。按路径顺序累加各段实际时长，仅当显式传入 `--interval-minutes` 时改用固定间隔。独立录像可留空 |
 
 ## 计数与评测
 
@@ -61,10 +87,11 @@ python -m unittest discover -s tests -v
 
 [Ultralytics YOLO26n](https://docs.ultralytics.com/models/yolo26/) 的 COCO 预训练权重由 [qtpose 导出为 ONNX](https://huggingface.co/qtpose/yolo26n-detect-onnx/tree/6c1b114f925ab6787853a2f02638de41386330ae)。模型及衍生权重沿用上游 AGPL-3.0，商业或闭源部署前请核对 [Ultralytics 授权条款](https://www.ultralytics.com/license)。
 
-`prepare_model.py` 固定来源版本并校验 SHA-256，在三个尺度上仅保留最后一层的 person 分类权重，保留原有框回归，将固定阈值和 NMS 移到应用层。未在门店样本上重新训练。已有原始导出时，可离线执行 `python prepare_model.py --source yolo26n_detect.onnx`。
+`prepare_model.py` 固定来源版本并校验 SHA-256，在三个尺度上仅保留最后一层的 person 分类权重，保留原有框回归，将固定阈值和 NMS 移到应用层。初始模型未在门店样本上重新训练。训练使用[官方 YOLO26n 检查点](https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt)，在单类模型中保留原检测头的行人通道，再用本地标注微调。已有原始导出时，可离线执行 `python prepare_model.py --source yolo26n_detect.onnx`。
 
 | 文件 | SHA-256 |
 | --- | --- |
+| yolo26n.pt | `9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef` |
 | yolo26n_detect.onnx | `d44b4132e0da13402742ca1abbe56a275af79eac704889b1b96bc62dd8046000` |
 | flow26n-person.onnx | `4eb55e8fe99fd1ead09b3a219c1154813a672e263ffc911632317d0506c03b0c` |
 
@@ -72,6 +99,6 @@ python -m unittest discover -s tests -v
 
 ## GPU 与旧版兼容
 
-便携包仅含 CPU 依赖。需使用 NVIDIA 时请在独立的源码环境中移除 `onnxruntime`，安装 `onnxruntime-gpu==1.24.4`，按 [官方兼容表](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html) 配置 CUDA 和 cuDNN，然后使用 `--device cuda`。运行库未能启用 CUDA 时会报错。
+若需要 NVIDIA 加速 ONNX 检测，请在独立的源码环境中移除 `onnxruntime`，安装 `onnxruntime-gpu==1.24.4`，按 [官方兼容表](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html) 配置 CUDA 和 cuDNN，然后使用 `--device cuda`。运行库未能启用 CUDA 时会报错。
 
 旧版 YOLO11 + DeepSORT 在另一个环境中安装 `requirements-legacy.txt`，自行准备 `yolov11_weight/yolo11n.pt` 和 `deep_sort/deep_sort/deep/checkpoint/ckpt.t7`，在原批处理命令中加 `--weight low`。medium 和 high 分别对应 yolo11m.pt 和 yolo11l.pt。旧版使用自动设备、框中心和 3 像素缓冲，仅输出汇总。未指定旧版权重参数时统一走 Flow26n。

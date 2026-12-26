@@ -37,3 +37,11 @@ Thumbs.db
 *.m4v
 models/
 ground_truth.csv
+
+# Local training data and optional accelerator
+samples/
+training/
+dataset/
+gpu/
+.gpu-*/
+*.cache

@@ -1,5 +1,6 @@
 """Local desktop entry point for one video. Tk widgets stay on the main thread."""
 
+import json
 import math
 import os
 import subprocess
@@ -20,6 +21,29 @@ from onnxruntime import get_available_providers
 INK, MUTED, PAPER = "#152338", "#52647a", "#f2f5f9"
 GREEN, ORANGE = "#5cf0be", "#ffc179"
 FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "sans-serif"
+
+
+ACTIVE_MODEL = Path(__file__).resolve().parent / "models" / "active.json"
+
+
+def remember_model(path):
+    if path is None:
+        ACTIVE_MODEL.unlink(missing_ok=True)
+        return
+    ACTIVE_MODEL.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ACTIVE_MODEL.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"model": str(Path(path).resolve())}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, ACTIVE_MODEL)
+
+
+def last_model():
+    try:
+        path = Path(json.loads(ACTIVE_MODEL.read_text(encoding="utf-8"))["model"])
+        if path.is_absolute() and path.suffix.lower() == ".onnx" and path.is_file():
+            return str(path)
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
 
 
 def fit(width, height, canvas_w, canvas_h):
@@ -77,7 +101,7 @@ def analyze(options, messages):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("客流计数  ·  本地视频分析")
+        root.title("Flow26  ·  本地客流分析与训练")
         root.geometry(f"{min(1120, root.winfo_screenwidth()-40)}x{min(720, root.winfo_screenheight()-90)}")
         root.minsize(860, 570)
         root.configure(bg=PAPER)
@@ -102,7 +126,8 @@ class App:
         header.pack(fill="x", padx=22, pady=(17, 13))
         ttk.Label(header, text="客流计数", font=(FONT, -23, "bold")).pack(side="left")
         self.button(header, "选择视频", self.choose_video).pack(side="right")
-        self.title = ttk.Label(header, text="本地视频分析", foreground=MUTED, width=40)
+        self.button(header, "视频训练", self.open_trainer).pack(side="right", padx=(0, 8))
+        self.title = ttk.Label(header, text="本地视频分析", foreground=MUTED, width=25)
         self.title.pack(side="left", padx=20, fill="x", expand=True)
 
         panel = tk.Frame(root, bg=PAPER, width=255)
@@ -157,6 +182,9 @@ class App:
         self.canvas.bind("<Configure>", self.render)
         self.canvas.bind("<Button-1>", self.click)
         self.set_points([])
+        active = last_model()
+        if active:
+            self.use_model(active, remember=False)
 
     def button(self, parent, label, command):
         widget = ttk.Button(parent, text=label, command=command)
@@ -176,15 +204,36 @@ class App:
         self.controls.append(widget)
         return var
 
+    def open_trainer(self):
+        from training_ui import open_training
+        open_training(self.root, self.use_model, self.weights)
+
+    def use_model(self, path, remember=True):
+        self.weights = path
+        name = "Flow26n  ·  行人专用"
+        if path:
+            p = Path(path)
+            name = f"训练版 · {p.parents[2].name[:15]}" if p.name == "best.onnx" and len(p.parents) > 2 else p.name
+        self.model.configure(text=name)
+        if remember:
+            try:
+                remember_model(path)
+            except OSError as exc:
+                messagebox.showwarning("仅本次生效", f"无法保存启动设置。{exc}", parent=self.root)
+
     def choose_model(self):
         path = filedialog.askopenfilename(title="选择本地检测模型", filetypes=[("ONNX", "*.onnx")])
         if path:
-            self.weights = path
-            self.model.configure(text=Path(path).name)
+            from detector import get_detector
+            try:
+                get_detector(path)
+            except Exception as exc:
+                messagebox.showerror("无法加载模型", str(exc), parent=self.root)
+                return
+            self.use_model(path)
 
     def reset_model(self):
-        self.weights = None
-        self.model.configure(text="Flow26n  ·  行人专用")
+        self.use_model(None)
 
     def choose_video(self):
         path = filedialog.askopenfilename(
@@ -387,6 +436,11 @@ class App:
             messagebox.showinfo("结果目录", folder)
 
     def close(self):
+        trainer = getattr(self.root, "training_window", None)
+        if trainer and trainer.winfo_exists():
+            trainer.lift()
+            trainer.focus_set()
+            return
         if self.closing:
             return
         if self.running and not messagebox.askyesno("退出", "是否停止当前检测并退出？"):
