@@ -25,6 +25,10 @@ class DeepSort(object):
         self.tracker = Tracker(
             metric, max_iou_distance=max_iou_distance, max_age=max_age, n_init=n_init)
 
+    def increment_ages(self):
+        self.tracker.predict()
+        self.tracker.update([])
+
     def update(self, bbox_xywh, confidences, clss, ori_img):
         self.height, self.width = ori_img.shape[:2]
         # generate detections
@@ -39,7 +43,7 @@ class DeepSort(object):
         # output bbox identities
         outputs = []
         for track in self.tracker.tracks:
-            if not track.is_confirmed() or track.time_since_update > 1:
+            if not track.is_confirmed() or track.time_since_update > 0:
                 continue
             box = track.to_tlwh()
             x1, y1, x2, y2 = self._tlwh_to_xyxy(box)

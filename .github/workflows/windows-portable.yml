@@ -1,0 +1,40 @@
+name: Windows offline training package
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/local-yolo26]
+    paths:
+      - '.github/workflows/windows-portable.yml'
+      - 'windows/build_portable.py'
+      - 'windows/windows-cpu-lock.txt'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PIP_NO_CACHE_DIR: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build and verify the two isolated training environments
+        run: python windows/build_portable.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Flow26-GPU-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 5
+          retention-days: 14
+      - name: Exercise portable GUI, video decoding, offline training and ONNX reload
+        working-directory: dist/Flow26
+        run: .\python\python.exe -s -B windows\smoke_portable.py
