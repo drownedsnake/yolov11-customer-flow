@@ -45,3 +45,6 @@ dataset/
 gpu/
 .gpu-*/
 *.cache
+
+# Portable builds
+dist/
