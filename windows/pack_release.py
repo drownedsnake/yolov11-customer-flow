@@ -22,7 +22,7 @@ def digest(p):
 RUNTIME_FILES = {"Flow26/models/flow26n-person.onnx",
                  "Flow26/models/person-attributes.onnx", "Flow26/models/yolo26n.pt"}
 RUNTIME_DIRS = ("Flow26/python/", "Flow26/gpu/")
-UPDATE_FILES = {"Flow26/Flow26.exe", "Flow26/windows/Flow26.ico", "Flow26/models/orientation.onnx"}
+UPDATE_FILES = {"Flow26/storage.py", "Flow26/Flow26.exe", "Flow26/windows/Flow26.ico", "Flow26/models/orientation.onnx"}
 
 
 def make_bridge(full, bridge):
@@ -52,7 +52,7 @@ def make_bridge(full, bridge):
 
 def pack():
     archive = Path("Flow26-Windows-x64.zip")
-    archive = archive.rename("Flow26-Windows-x64-v2.3.2.zip")
+    archive = archive.rename("Flow26-Windows-x64-v2.3.3.zip")
     dest = Path("uploads")
     dest.mkdir()
     bridge = Path("Flow26-bridge.zip")

@@ -1,12 +1,30 @@
-## Flow26 2.3.2 · Windows 10 / 11 x64
+## Flow26 2.3.3 · Windows 10 / 11 x64
 
-**[下载图形安装程序 Flow26-Setup.exe](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/Flow26-Setup.exe)**
+**[下载图形安装程序 Flow26-Setup.exe](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.3/Flow26-Setup.exe)**
 
 **使用问题或其他疑问**　[去 GitHub 提问](https://github.com/drownedsnake/yolov11-customer-flow/issues/new?labels=question)　·　[查看已有问题](https://github.com/drownedsnake/yolov11-customer-flow/issues?q=label%3Aquestion)
 
+### 数据存在哪里
+
+从 2.3.3 开始，桌面程序将新数据都放在 `Flow26.exe` 同级的 **`Flow26Data`**。点工作台下方的“数据目录”可直接查看。原录像只用于读取，程序不会在录像旁边创建训练文件或报表。
+
+| Flow26Data 内的目录 | 存放内容 |
+| --- | --- |
+| `Training/Default/samples` | 自动抽帧和手工标注 |
+| `Training/Default/training` | 按训练批次保存数据集、日志和行人模型。每次的 `best.onnx` 位于该批次的 `run/weights` |
+| `Training/Default/attribute_photos` 和 `attribute_runs` | 分类照片和各批次的男女模型 |
+| `Reports/年-月` | 按保存月份存放统计表、复核表和合并表 |
+| `Settings` | 当前模型选择和 `Presets` 下的机位文件 |
+| `Cache` | 训练缓存和临时文件 |
+
+“一键训练”“视频训练”和“男女模型”默认使用同一个 Default 项目。自建项目按名称保存在 `Training` 下。安装位置需可写，空间不足或权限不够时程序会提示，不会把文件转存到录像目录。备份数据请保留整个 `Flow26Data`。
+
+**沿用旧版数据**　原项目、原报表和旧模型留在原处。点击“一键训练 → 合入往期项目”，选择包含 `samples` 或 `attribute_photos` 的文件夹，可以合入样本和标注。旧版一键训练项目通常在 `%LOCALAPPDATA%\Flow26\Training`。只想继续使用原检测模型时，在“模型与机位 → 选择 ONNX”中选回 `best.onnx`。旧版男女模型可在“男女模型”中导入 `attributes.onnx`。
+
+
 安装器、桌面程序和窗口使用 DrownedSnake 的 DS 蛇形图标。点击工作台底部或训练窗口的“GitHub 提问”打开公开问题页。请勿公开上传顾客录像、照片或个人信息。
 
-**新增方向分组和一键训练。** 选择文件夹后，右侧待测列表默认全选。点“开始统计”即可分析整批录像。要用这些录像改进模型，勾选需要的片段后点“一键训练”。
+**批量统计和一键训练**　 选择文件夹后，右侧待测列表默认全选。点“开始统计”即可分析整批录像。要用这些录像改进模型，勾选需要的片段后点“一键训练”。
 
 主窗口右下角和训练窗口均显示 `copy@drownedsnake`。署名不写入录像或报表。
 
@@ -24,27 +42,27 @@
 1. 勾选录像，点“一键训练”。自动抽帧和预标注，每段最多 24 张，每轮最多 480 张。检查行人框和男女建议，正确时点“采纳并确认”。需调整时左键补框、右键删除，选人后按 1、2、3 标男、女、未判定，再点“确认本帧”。
 2. 最后一张确认后自动训练，也能中途点“用已确认样本训练”。只使用已确认样本和已分类照片，合并新旧数据并去重。点“合入往期项目”可导入旧项目的画面、标注和独立分类照片。
 3. 行人检测至少需要 4 张不同的已确认画面并含行人。验证集至少 3 张含行人、新模型 F1 大于 0 且 F1 和召回率均不低于旧模型时自动启用。男女分类至少各 4 张有效行人图，验证损失降低时自动启用。两项分别训练，未达启用条件时保留原模型。
-4. 一键训练项目保存在 `%LOCALAPPDATA%\Flow26\Training`，“男女模型”默认打开此项目。要按门店分别建项目、指定往期权重或调整参数，请用“视频训练”。
+4. 如需按地点分开保存，可在“视频训练 → 新建 / 打开项目”中输入项目名，程序会在安装目录的 `Flow26Data/Training` 下创建该项目。
 
 ### 统一保存和复核
 
-1. 所选录像全部处理结束且至少一段成功时，自动弹出“保存客流报表”。**商圈 / 地点、报表日期和保存位置必填。** 报表日期可以是单日或日期范围。
+1. 所选录像全部处理结束且至少一段成功时，自动弹出“保存客流报表”。**商圈 / 地点、报表日期和保存位置必填。保存路径已经填好，可在报表目录内修改。** 报表日期可以是单日或日期范围。
 2. 仅当所选录像按队列顺序连续拍摄时填写“首段开始”，如 `2026-12-25 08:30:00`。单日报表也可只填 `08:30`。录像不连续时请留空。“背面方向”只在过线模式显示。“附加旧表修正列”按需勾选。
 3. 点“保存 Excel”后，整批结果写入一个工作簿，包含汇总、视频和逐条明细。失败项不计入总数，原因列在“异常记录”。取消或保存失败后，本轮结果仍在当前窗口，点“保存报表”可再次保存，无需重跑。
 4. 要先检查结果，可取消弹窗，点“复核与修正”回看、改分类、补录或剔除。另存时会打开同一保存窗口，请使用新文件名保留原表。关闭程序或开始下一批统计前，请先保存当前结果。
 
-### 从 2.1.0、2.2.0、2.2.1、2.3.0 或 2.3.1 升级
+### 从 2.1.0、2.2.0、2.2.1、2.3.0、2.3.1 或 2.3.2 升级
 
-双击 `Flow26-Setup.exe`，选“一键安装”。安装器尝试复用校验通过的旧版运行库，在新目录安装 2.3.2。旧版装在自定义位置时，可将新安装器放到原 `Flow26.exe` 旁运行。旧目录和训练项目保留，不自动迁移个人数据和模型设置。首次安装或无法复用时，程序会获取完整包。建议预留 15 GB 可用空间。
+双击 `Flow26-Setup.exe`，选“一键安装”。安装器尝试复用校验通过的旧版运行库，在新目录安装 2.3.3。旧版装在自定义位置时，可将新安装器放到原 `Flow26.exe` 旁运行。旧目录和训练项目保留，不自动迁移个人数据和模型设置。首次安装或无法复用时，程序会获取完整包。建议预留 15 GB 可用空间。
 
-安装后打开 2.3.2 的桌面快捷方式。“视频训练”可打开原项目。“模型与机位 → 选择 ONNX”可重新选择 `best.onnx`，“男女模型”可打开原项目并启用所需版本。
+安装后打开新版的桌面快捷方式，按上方“沿用旧版数据”说明选择需要合入的项目或模型。
 
 ### 离线全量安装
 
 把下面两卷和同版安装器放在一起，原名保留，直接运行安装器。无需手动合并。GitHub 自动生成的 Source code 仅供开发。
 
-- [离线完整包第 1 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/Flow26-Windows-x64-v2.3.2.zip.001)
-- [离线完整包第 2 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/Flow26-Windows-x64-v2.3.2.zip.002)
-- [SHA-256 校验表](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/SHA256SUMS.txt)
+- [离线完整包第 1 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.3/Flow26-Windows-x64-v2.3.3.zip.001)
+- [离线完整包第 2 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.3/Flow26-Windows-x64-v2.3.3.zip.002)
+- [SHA-256 校验表](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.3/SHA256SUMS.txt)
 
 内置 Python、YOLO26n、Intel 行人分类、PP-Human 朝向模型及 PyTorch CPU 和 CUDA 12.8 训练环境。训练时自动试算 NVIDIA 卡，需要本机已有兼容的显卡驱动，无可用显卡则使用 CPU。日常计数和属性推理使用 CPU。安装器未进行商业代码签名。

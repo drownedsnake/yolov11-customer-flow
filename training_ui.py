@@ -3,17 +3,103 @@
 import threading
 from collections import Counter
 import tkinter as tk
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from queue import Empty, Queue
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
 from local_app import CREDIT, FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit, question_button
+from storage import ensure_project, legacy_project, projects_dir, training_project
 from video_dataset import extract_videos, list_samples, save_labels
 
 AUTO_DEVICE = "行人检测训练 · 优先 NVIDIA，自动切换 CPU"
 TAG_TEXT = {"male": "男", "female": "女", "unknown": "未判定"}
+
+
+def named_project(name):
+    """The field is a single Windows folder name, never a source or destination path."""
+    if (not name or name != name.strip() or name.endswith(".") or PureWindowsPath(name).is_reserved()
+            or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in name)):
+        raise ValueError("请输入有效的项目名称。不能使用路径、保留名称或末尾的空格和点。")
+    return ensure_project(projects_dir() / name)
+
+
+class _ProjectDialog(simpledialog.Dialog):
+    def __init__(self, parent, current, names):
+        self.current, self.names = current, names
+        super().__init__(parent, title="本地训练项目")
+
+    def body(self, panel):
+        ttk.Label(panel, text="选择已有项目，或输入新名称创建项目。").pack(anchor="w", padx=12, pady=(12, 6))
+        self.name = ttk.Combobox(panel, values=self.names, width=40)
+        self.name.set(self.current)
+        self.name.selection_range(0, "end")
+        self.name.pack(fill="x", padx=12, ipady=4)
+        ttk.Label(panel, text="一键训练使用 Default 项目。所有项目保存在安装目录下。\n" + str(projects_dir()),
+                  wraplength=420, foreground=MUTED).pack(anchor="w", padx=12, pady=(10, 0))
+        return self.name
+
+    def buttonbox(self):
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", padx=16, pady=12)
+        ttk.Button(bar, text="打开", command=self.ok, style="Go.TButton").pack(side="right")
+        ttk.Button(bar, text="取消", command=self.cancel).pack(side="right", padx=6)
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
+
+    def validate(self):
+        try:
+            self.result = named_project(self.name.get())
+            return True
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("无法打开项目", str(exc), parent=self)
+            return False
+
+
+def choose_local_project(parent, current):
+    former = parent.grab_current()
+    try:
+        default = ensure_project(training_project())
+        names = sorted((p.name for p in projects_dir().iterdir() if p.is_dir() and p.resolve() == p),
+                       key=str.casefold)
+        return _ProjectDialog(parent, Path(current or default).name, names).result
+    except (OSError, ValueError) as exc:
+        messagebox.showerror("无法读取安装目录中的项目", str(exc), parent=parent)
+    finally:
+        if former and former.winfo_exists():
+            former.grab_set()
+
+
+def choose_history(parent, yolo=False):
+    old = legacy_project()
+    title = "合入往期 Flow26 项目" + (" 或 YOLO 数据集" if yolo else "和分类照片")
+    return filedialog.askdirectory(parent=parent, title=title + "（只读取原文件）", mustexist=True,
+                                   initialdir=str(old if old.is_dir() else projects_dir()))
+
+
+def merge_history(project, folder, progress, stop):
+    """Read an older project without using it as a destination for any new data."""
+    from attributes import TAGS, import_photos
+    from dataset_import import import_dataset
+
+    project = ensure_project(project)
+    folder = Path(folder).resolve()
+    if folder.name == "samples" and not (folder / "samples").is_dir() and not (folder / "attribute_photos").is_dir():
+        folder = folder.parent
+    if folder == project:
+        raise ValueError("当前项目已自动包含，无需再次合入。")
+    frames, photos = folder / "samples", folder / "attribute_photos"
+    if not frames.is_dir() and not photos.is_dir():
+        raise ValueError("请选择包含 samples 或 attribute_photos 的 Flow26 训练项目。")
+    if any(p.resolve() != p for p in (frames, photos, *(photos / tag for tag in TAGS))):
+        raise ValueError("往期项目内的样本和分类照片目录不能是链接。")
+    rows = import_dataset(project, frames, progress=progress, stop=stop) if frames.is_dir() else list_samples(project)
+    for label in TAGS:
+        if (photos / label).is_dir():
+            n, duplicates, invalid = import_photos(project, photos / label, label, progress=progress, stop=stop)
+            progress(f"已合入 {n} 张分类照片，重复 {duplicates} 张，无效 {invalid} 张。")
+    return rows
 
 
 def open_training(root, on_ready, weights=None):
@@ -36,6 +122,7 @@ def run_task(task, project, options, stop, events):
         events.put(("log", str(text)))
 
     try:
+        project = ensure_project(project)
         if task == "train":
             from train_local import train_project
 
@@ -47,9 +134,11 @@ def run_task(task, project, options, stop, events):
             path = train_attributes(project, progress=log, stop=stop)
             events.put(("attributes", str(path)))
             return
-        if task in {"extract", "merge", "folder", "suggest"}:
+        if task in {"extract", "merge", "history", "folder", "suggest"}:
             try:
-                if task == "merge":
+                if task == "history":
+                    fn = merge_history
+                elif task == "merge":
                     from dataset_import import import_dataset
                     fn = import_dataset
                 elif task == "suggest":
@@ -105,14 +194,15 @@ class Training:
         else:
             self.button(header, "新建 / 打开项目", self.choose_project).pack(side="right")
         self.question = question_button(header)
-        self.path = tk.StringVar(value="选择独立文件夹，保存样本、标注和模型")
+        self.path = tk.StringVar(value=str(training_project()))
         ttk.Entry(header, textvariable=self.path, state="readonly").pack(side="left", fill="x", expand=True, padx=16)
         self.settings(window)
         self.editor(window)
         model = Path(weights).name if weights else "Flow26n"
-        if not quick:
-            self.log(f"预标注模型 · {model}    导入录像或合并往期项目，逐人标注并确认保存。")
         self.refresh()
+        if not quick:
+            self.log(f"预标注模型 · {model}    默认与一键训练共用样本。旧项目请点“合并往期项目”。")
+            self.start("open", training_project())
 
     def button(self, parent, title, command, **kwargs):
         button = ttk.Button(parent, text=title, command=command, **kwargs)
@@ -247,7 +337,7 @@ class Training:
         at_end = self.output.yview()[1] >= 0.999
         self.output.configure(state="normal")
         self.output.insert("end", message + "\n")
-        if self.task in {"folder", "extract", "merge", "suggest", "quick"}:
+        if self.task in {"folder", "extract", "merge", "history", "suggest", "quick"}:
             self.output.delete("1.0", "end-400lines linestart")
         if at_end:
             self.output.see("end")
@@ -369,7 +459,7 @@ class Training:
     def save(self):
         sample = self.samples[self.index]
         try:
-            saved = save_labels(self.project, sample["id"], self.boxes, self.tags, self.hints)
+            saved = save_labels(ensure_project(self.project), sample["id"], self.boxes, self.tags, self.hints)
         except Exception as exc:
             messagebox.showerror("未能保存标注", str(exc), parent=self.win)
             return False
@@ -476,13 +566,11 @@ class Training:
             self.boxes, self.tags, self.hints, previous = self.history.pop()
             self.select_box(previous)
 
-    def folder(self):
-        return filedialog.askdirectory(parent=self.win, title="选择独立训练目录，可新建或打开已有项目",
-                                       initialdir=self.project or str(Path.home()), mustexist=False)
-
     def choose_project(self):
-        path = self.folder()
-        if path and self.may_leave():
+        if not self.may_leave():
+            return
+        path = choose_local_project(self.win, self.project)
+        if path:
             self.start("open", path)
 
     def import_videos(self, all_files=False):
@@ -493,9 +581,7 @@ class Training:
         except ValueError:
             messagebox.showerror("检查抽帧设置", "每段上限应为正整数。", parent=self.win)
             return
-        path = self.project or self.folder()
-        if not path:
-            return
+        path = self.project or training_project()
         if all_files:
             source = filedialog.askdirectory(parent=self.win, title="导入目录和子目录下的所有录像")
             if source and self.may_leave():
@@ -507,17 +593,18 @@ class Training:
             self.start("extract", path, videos=videos, interval=None, limit=limit, weights=self.weights, suggest=True)
 
     def import_old(self):
-        path = self.project or self.folder()
-        if not path:
-            return
-        src = filedialog.askdirectory(parent=self.win, title="选择往期 Flow26 项目或含 data.yaml 的 YOLO 数据集")
+        path = self.project or training_project()
+        src = choose_history(self.win, yolo=True)
         if not src or not self.may_leave():
             return
-        if not ((Path(src) / "samples").is_dir() or Path(src).name == "samples"):
-            if not messagebox.askyesno(
-                    "导入 YOLO 检测框", "此数据集已有对应的人工标注吗？导入的标注会视为已审核，"
-                    "空标注视为无人。缺少标签文件的图片会跳过。", parent=self.win, default="no"):
-                return
+        folder = Path(src)
+        if folder.name == "samples" or any((folder / name).is_dir() for name in ("samples", "attribute_photos")):
+            self.start("history", path, folder=src)
+            return
+        if not messagebox.askyesno(
+                "导入 YOLO 检测框", "此数据集已有对应的人工标注吗？导入的标注会视为已审核，"
+                "空标注视为无人。缺少标签文件的图片会跳过。", parent=self.win, default="no"):
+            return
         self.start("merge", path, source=src)
 
     def suggest_tags(self):
@@ -539,7 +626,7 @@ class Training:
         if self.mode.current() != 3:
             return
         file = filedialog.askopenfilename(parent=self.win, title="选择 Flow26 已保存的权重",
-                                          initialdir=self.project or str(Path.home()),
+                                          initialdir=self.project or training_project(),
                                           filetypes=[("行人模型", "*.npz *.pt")])
         if file:
             self.checkpoint = Path(file)
@@ -617,7 +704,8 @@ class Training:
         self.output.see("end")
         self.refresh()
         self.log({"train": "正在准备训练…", "extract": "正在导入视频…", "open": "正在读取项目…",
-                  "merge": "正在核对、合并历史数据…", "folder": "正在读取录像目录…",
+                  "merge": "正在合并 YOLO 数据集…", "history": "正在合入往期项目和分类照片…",
+                  "folder": "正在读取录像目录…",
                   "suggest": "正在生成男女建议…", "attributes": "正在训练男女分类器…"}[task])
         threading.Thread(target=run_task, args=(task, project, options, self.stop, self.events),
                          daemon=True).start()

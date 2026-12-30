@@ -12,8 +12,9 @@ import cv2
 import numpy as np
 
 from prepare_attributes import BASE
+from storage import settings_dir
 
-ACTIVE = BASE.with_name("active-attributes.json")
+ACTIVE = settings_dir() / "active-attributes.json"
 TAGS = ("male", "female")
 NAMES = {"male": "男", "female": "女", "unknown": "未判定"}
 
@@ -29,6 +30,8 @@ def active_model():
 
 
 def _set_active(path):
+    if ACTIVE.resolve() != ACTIVE:
+        raise ValueError("男女模型设置不能保存到链接目录。")
     if path is None:
         ACTIVE.unlink(missing_ok=True)
     else:
@@ -170,9 +173,9 @@ def import_photos(project, folder, label, stop=None, progress=None):
         raise ValueError("请选择男或女。")
     root = Path(project).resolve() / "attribute_photos"
     dest = root / label
-    dest.mkdir(parents=True, exist_ok=True)
     if dest.resolve() != dest:
         raise ValueError("目标目录不能是链接。")
+    dest.mkdir(parents=True, exist_ok=True)
     n = dup = invalid = 0
     for file in Path(folder).rglob("*"):
         _cancel(stop)

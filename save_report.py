@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from batch_flow import retime_results
 from reporting import _screen_mode, write_flow_report
+from storage import check_report, reports_dir
 
 
 @dataclass
@@ -46,6 +47,40 @@ def first_timestamp(label, value):
     raise ValueError("首段开始请填写有效时间，如 08:30 或 2026-12-25 08:30:00。不连续请留空。")
 
 
+def workbook_path(value):
+    """Apply one output policy to original, reviewed and merged workbooks."""
+    if not str(value).strip():
+        raise ValueError("请选择 Excel 保存位置。")
+    path = Path(str(value).strip())
+    if not path.is_absolute() or not path.name:
+        raise ValueError("请指定完整的保存位置和文件名。")
+    path = check_report(path)
+    if not path.suffix:
+        path = check_report(path.with_suffix(".xlsx"))
+    if path.suffix.lower() != ".xlsx" or not path.parent.is_dir():
+        raise ValueError("请选择已有文件夹，文件名应以 .xlsx 结尾。")
+    return path
+
+
+def preferred_path(current, suggested):
+    """Never reopen a saved draft or file picker in an old video directory."""
+    if current:
+        try:
+            return workbook_path(current)
+        except (ValueError, OSError, RuntimeError):
+            pass
+    return workbook_path(suggested)
+
+
+def choose_workbook(parent, suggested, title):
+    initial = workbook_path(suggested)
+    dest = filedialog.asksaveasfilename(parent=parent, title=title,
+                                        initialdir=str(initial.parent), initialfile=initial.name,
+                                        defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
+                                        confirmoverwrite=False)
+    return workbook_path(dest) if dest else None
+
+
 def validate(draft, screen, protected=None):
     place, dates = draft.place.strip(), draft.date_label.strip()
     if not place:
@@ -53,15 +88,7 @@ def validate(draft, screen, protected=None):
     if not dates:
         raise ValueError("请填写报表日期或日期范围。")
     start = first_timestamp(dates, draft.start.strip())
-    if not draft.path.strip():
-        raise ValueError("请选择 Excel 保存位置。")
-    path = Path(draft.path.strip())
-    if not path.is_absolute() or path.is_dir():
-        raise ValueError("请指定完整的保存位置和文件名。")
-    if not path.suffix:
-        path = path.with_suffix(".xlsx")
-    if path.suffix.lower() != ".xlsx" or not path.parent.is_dir():
-        raise ValueError("请选择已有文件夹，文件名应以 .xlsx 结尾。")
+    path = workbook_path(draft.path)
     if protected and path.resolve() == Path(protected).resolve():
         raise ValueError("复核表请另选文件名，以保留原表。")
     direction = None if screen else {"未设置": None, "正向": "forward", "反向": "reverse"}[draft.back]
@@ -71,6 +98,7 @@ def validate(draft, screen, protected=None):
 class SaveDialog:
     def __init__(self, parent, rows, draft, suggested, on_saved, *, skipped=0, review=False, protected=None):
         self.rows, self.draft, self.suggested = rows, draft, suggested
+        draft.path = str(preferred_path(draft.path, suggested))
         self.on_saved, self.protected = on_saved, protected
         self.screen = _screen_mode(rows)
         self.busy = False
@@ -128,7 +156,8 @@ class SaveDialog:
                                                           sticky="w", pady=(1, 10))
         browse = ttk.Button(box, text="选择位置…", command=self.browse, width=10)
         browse.grid(row=8, column=2, padx=(8, 0))
-        self.notice = ttk.Label(box, text="* 必填。汇总和明细将保存在同一份 Excel 中。", foreground="#52647a",
+        self.notice = ttk.Label(box, text="已按月份分组。可改文件名，或选择安装目录内 Flow26Data/Reports 下的文件夹。",
+                                foreground="#52647a",
                                 wraplength=495)
         self.notice.grid(row=9, column=0, columnspan=3, sticky="w", pady=(7, 14))
         actions = ttk.Frame(box)
@@ -152,14 +181,16 @@ class SaveDialog:
 
     def browse(self):
         current = self.fields["path"].get().strip()
-        suggested = Path(current) if current else self.suggested
-        dest = filedialog.asksaveasfilename(parent=self.win, title="选择 Excel 保存位置",
-                                            initialdir=str(suggested.parent), initialfile=suggested.name,
-                                            defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
-                                            confirmoverwrite=False)
+        try:
+            suggested = preferred_path(current, self.suggested)
+            dest = choose_workbook(self.win, suggested, "选择报表目录中的文件夹和文件名")
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.error(f"{exc}\n建议保存到 {self.suggested}")
+            return
         if dest:
-            self.fields["path"].set(dest)
+            self.fields["path"].set(str(dest))
             self.path_entry.xview_moveto(1)
+            self.notice.configure(text=f"将保存到 {dest.parent}", foreground="#076451")
 
     def capture(self):
         for key, value in self.fields.items():
@@ -205,10 +236,10 @@ class SaveDialog:
         def write():
             try:
                 data = retime_results(self.rows, start)
-                path = write_flow_report(data, dest, **options)
+                path = write_flow_report(data, workbook_path(dest), **options)
                 self.queue.put((path, None))
             except PermissionError:
-                self.queue.put((None, "无法写入。请关闭已打开的 Excel 文件，或更换有写入权限的位置。"))
+                self.queue.put((None, f"无法写入。请关闭已打开的 Excel 文件，并确认可写入 {reports_dir()}。"))
             except Exception as exc:
                 self.queue.put((None, "保存失败，请重试。" + str(exc)))
 

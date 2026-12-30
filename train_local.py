@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.request import urlopen
 
+from storage import ensure_cache
+
 HOME = Path(__file__).resolve().parent
 BASE = HOME / "models" / "yolo26n.pt"
 BASE_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt"
@@ -44,8 +46,37 @@ def _cancel(stop):
         raise InterruptedError("训练已停止。原有模型和已保存的标注保持不变。")
 
 
+def _worker_env(env, run):
+    """Keep probe, training and retry caches local to this installation."""
+    cache = ensure_cache()
+    child = dict(env, ORT_DISABLE_TELEMETRY="1")
+    # Ultralytics mutates its own settings. Isolate these per training run
+    # while allowing the larger compiler and font caches to be reused.
+    folders = {
+        "YOLO_CONFIG_DIR": run / ".settings",
+        "MPLCONFIGDIR": cache / "matplotlib",
+        "TEMP": cache / "tmp",
+        "TORCH_HOME": cache / "torch",
+        "TORCH_EXTENSIONS_DIR": cache / "extensions",
+        "TORCHINDUCTOR_CACHE_DIR": cache / "inductor",
+        "PYTORCH_KERNEL_CACHE_PATH": cache / "kernels",
+        "TRITON_CACHE_DIR": cache / "triton",
+        "CUDA_CACHE_PATH": cache / "cuda",
+        "XDG_CACHE_HOME": cache,
+        "XDG_CONFIG_HOME": cache / "config",
+    }
+    for key, folder in folders.items():
+        if folder.resolve() != folder:
+            raise ValueError(f"训练缓存目录不能是链接：{folder}")
+        folder.mkdir(exist_ok=True)
+        child[key] = str(folder)
+    child["TMP"] = child["TMPDIR"] = child["TEMP"]
+    return child
+
+
 def _run_child(binary, script, run, argument, env, log, stop, report=None, timeout=None):
     """Keep the UI and CPU runtime alive even if a vendor DLL crashes or hangs."""
+    env = _worker_env(env, run)
     cmd = [str(binary), "-s", "-u", "-B", str(HOME / script), str(argument)]
     deadline = time.monotonic() + timeout if timeout else None
     with log.open("wb") as stream, (run / "progress.txt").open(
@@ -197,8 +228,7 @@ def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
     if binary.name.lower() == "pythonw.exe":
         binary = binary.with_name("python.exe")
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", YOLO_OFFLINE="true",
-               YOLO_AUTOINSTALL="false", YOLO_CONFIG_DIR=str(run / ".settings"), MPLBACKEND="Agg",
-               MPLCONFIGDIR=str(run / ".mpl"), OMP_NUM_THREADS=str(min(4, os.cpu_count() or 1)))
+               YOLO_AUTOINSTALL="false", MPLBACKEND="Agg", OMP_NUM_THREADS=str(min(4, os.cpu_count() or 1)))
     for key in ("ULTRALYTICS_API_KEY", "PYTHONPATH", "PYTHONHOME", "RANK", "LOCAL_RANK", "WORLD_SIZE"):
         env.pop(key, None)
     decision = _select_device(device, binary, run, env, report, stop)

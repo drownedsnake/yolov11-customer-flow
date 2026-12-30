@@ -8,9 +8,16 @@ from tkinter import ttk, filedialog, messagebox
 
 from attributes import active_model, _set_active, versions, import_model, import_photos, train_attributes
 from local_app import FONT, MUTED
+from storage import ensure_project, training_project
+from training_ui import choose_local_project
 
 
 def open_attributes(parent, project=None):
+    try:
+        project = ensure_project(project or training_project())
+    except (OSError, ValueError) as exc:
+        messagebox.showerror("无法打开安装目录中的训练项目", str(exc), parent=parent)
+        return
     w = tk.Toplevel(parent)
     w.transient(parent)
     w.title("男女分类 · 样本与模型")
@@ -23,7 +30,7 @@ def open_attributes(parent, project=None):
     ttk.Label(area, text="行人属性模型", font=(FONT, -20, "bold")).pack(anchor="w")
     ttk.Label(area, text="从已确认的全身行人框和分类照片学习。外观估计仅供客流统计，无法确认个人性别。",
               foreground=MUTED).pack(anchor="w", pady=(5, 12))
-    location = tk.StringVar(value=str(project or ""))
+    location = tk.StringVar(value=str(project))
     bar = ttk.Frame(area)
     bar.pack(fill="x")
     ttk.Entry(bar, textvariable=location, state="readonly").pack(side="left", expand=True, fill="x", ipady=4)
@@ -42,9 +49,9 @@ def open_attributes(parent, project=None):
         return b
 
     def choose():
-        folder = filedialog.askdirectory(parent=w, title="选择或新建训练项目目录")
+        folder = choose_local_project(w, location.get())
         if folder:
-            location.set(folder)
+            location.set(str(folder))
             refresh()
 
     def refresh():
@@ -52,9 +59,6 @@ def open_attributes(parent, project=None):
         active.set(f"正在使用    {cur.parent.name}" if cur else "正在使用    Intel 行人属性基础模型")
         tree.delete(*tree.get_children())
         paths.clear()
-        if not location.get():
-            status.set("选择和视频训练相同的项目目录，即可读取以前确认的标注。")
-            return
         folder = Path(location.get())
         for path in versions(folder):
             data = json.loads((path.parent / "verified.json").read_text(encoding="utf-8"))
@@ -78,10 +82,6 @@ def open_attributes(parent, project=None):
 
     def start(kind):
         nonlocal busy
-        if not location.get():
-            choose()
-        if not location.get():
-            return
         folder, src = Path(location.get()), None
         if kind == "model":
             src = filedialog.askopenfilename(parent=w, title="选择 Flow26 训练导出的 attributes.onnx",
@@ -98,13 +98,14 @@ def open_attributes(parent, project=None):
             def report(msg):
                 queue.put(("log", msg))
             try:
+                destination = ensure_project(folder)
                 if kind == "train":
-                    train_attributes(folder, progress=report, stop=stop)
+                    train_attributes(destination, progress=report, stop=stop)
                 elif kind == "model":
-                    import_model(folder, src)
+                    import_model(destination, src)
                     report("已导入模型并设为本项目下次继续训练的起点。")
                 else:
-                    n, dup, bad = import_photos(folder, src, kind, stop=stop, progress=report)
+                    n, dup, bad = import_photos(destination, src, kind, stop=stop, progress=report)
                     report(f"导入 {n} 张，重复或已归类跳过 {dup} 张，无效 {bad} 张。")
                 queue.put(("done", None))
             except Exception as exc:
@@ -148,7 +149,7 @@ def open_attributes(parent, project=None):
         if former and former.winfo_exists():
             former.grab_set()
 
-    button(bar, "打开项目", choose)
+    button(bar, "新建 / 打开项目", choose)
     ttk.Label(area, textvariable=active, foreground="#087859", font=(FONT, -14, "bold")).pack(anchor="w", pady=10)
     tree = ttk.Treeview(area, columns=tuple("abcdef"), show="headings", height=6)
     for col, title, width in zip("abcdef", ("训练版本", "男", "女", "验证样本", "验证损失", "状态"),

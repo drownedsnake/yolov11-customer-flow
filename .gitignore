@@ -55,3 +55,6 @@ attribute_photos/
 uploads/
 Generated.cs
 Flow26-Windows-x64.zip*
+
+# Installation-local workbench data (including personal samples)
+/Flow26Data/

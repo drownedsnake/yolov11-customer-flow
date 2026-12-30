@@ -8,14 +8,18 @@ from threading import Event
 from unittest.mock import patch
 
 from local_app import _run
-from save_report import ReportDraft, first_timestamp, validate
+from save_report import ReportDraft, choose_workbook, first_timestamp, preferred_path, validate, workbook_path
+from storage import monthly_reports, reports_dir
 
 
 class ExportTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.target = Path(tmp.name) / "客流统计.xlsx"
+        self.video_dir = Path(tmp.name) / "录像"
+        self.video_dir.mkdir()
+        self.enterContext(patch("storage.DATA_ROOT", Path(tmp.name).resolve() / "安装" / "Flow26Data"))
+        self.target = monthly_reports() / "客流统计.xlsx"
         self.draft = ReportDraft("商场", "2026-12-25", "08:30", "反向", True, str(self.target))
 
     def test_required_fields(self):
@@ -26,9 +30,50 @@ class ExportTests(unittest.TestCase):
 
     def test_directory_or_wrong_file_type_rejected(self):
         for path in (self.target.parent, self.target.with_suffix(".xls"), "relative.xlsx",
-                     self.target.parent / "missing" / "a.xlsx"):
+                     self.target.parent / "missing" / "a.xlsx", self.target.with_name("CON.xlsx"),
+                     self.target.with_name("sample:stream.xlsx")):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 validate(replace(self.draft, path=str(path)), False)
+
+    def test_original_and_review_paths_stay_under_reports(self):
+        sibling = reports_dir().with_name("Reports-2")
+        sibling.mkdir()
+        for path in (self.video_dir / "旧路径.xlsx", sibling / "escape.xlsx",
+                     reports_dir() / ".." / "Reports-2" / "escape.xlsx"):
+            with self.subTest(path=path):
+                for protected in (None, self.target):
+                    with self.assertRaises(ValueError):
+                        validate(replace(self.draft, path=str(path)), True, protected)
+                self.assertEqual(preferred_path(path, self.target), self.target)
+                self.assertFalse(path.exists())
+
+    def test_report_picker_starts_in_reports_and_rejects_video_folder(self):
+        external = self.video_dir / "表格.xlsx"
+        with patch("save_report.filedialog.asksaveasfilename", return_value=str(external)) as ask:
+            with self.assertRaises(ValueError):
+                choose_workbook(None, self.target, "出表")
+            self.assertEqual(ask.call_args.kwargs["initialdir"], str(self.target.parent))
+            self.assertEqual(ask.call_args.kwargs["initialfile"], self.target.name)
+            ask.return_value = ""
+            self.assertIsNone(choose_workbook(None, self.target, "出表"))
+            ask.return_value = str(self.target.with_name("复核"))
+            self.assertEqual(choose_workbook(None, self.target, "出表"), self.target.with_name("复核.xlsx"))
+        self.assertFalse(list(self.video_dir.iterdir()))
+
+    def test_symlinks_cannot_redirect_into_video_directory(self):
+        alias = self.target.parent / "外部"
+        original = self.video_dir / "原表.xlsx"
+        original.write_bytes(b"original")
+        try:
+            alias.symlink_to(self.video_dir, target_is_directory=True)
+            self.target.symlink_to(original)
+        except OSError as exc:
+            self.skipTest(f"Symlinks unavailable: {exc}")
+        for path in (alias / "新表.xlsx", self.target, self.target.with_suffix("")):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                workbook_path(path)
+        self.assertEqual(original.read_bytes(), b"original")
+        self.assertFalse((self.video_dir / "新表.xlsx").exists())
 
     def test_crossing_direction_screen_and_optional_start(self):
         path, stamp, options = validate(self.draft, True)

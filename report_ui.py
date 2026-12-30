@@ -1,13 +1,15 @@
 """Desktop actions for importing old reports and reviewing this run's event ledger."""
 import threading
 import tkinter as tk
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from queue import Empty, Queue
 from tkinter import filedialog, messagebox, ttk
 
 from reporting import (DIRECTIONS, LABELS, SCREEN_LABELS, _date, _events, _label,
                        _screen_mode, merge_legacy)
+from save_report import choose_workbook, workbook_path
+from storage import monthly_reports
 
 
 def _export(window, button, action, complete):
@@ -52,6 +54,7 @@ def open_merge(parent):
     panel = ttk.Frame(win, padding=20)
     panel.pack(fill="both", expand=True)
     ttk.Label(panel, text=f"已选 {len(files)} 份表格 · 原表保持不变").pack(anchor="w")
+    ttk.Label(panel, text="汇总表保存在安装目录的 Flow26Data/Reports 下。", foreground="#546b78").pack(anchor="w")
     fields = []
     for title in ("地点 / 商圈", "日期或日期范围（可选，仅作标题）"):
         ttk.Label(panel, text=title).pack(anchor="w", pady=(12, 5))
@@ -69,12 +72,15 @@ def open_merge(parent):
         if not place:
             messagebox.showwarning("需要地点", "请输入商圈或门店名称。", parent=win)
             return
-        path = filedialog.asksaveasfilename(parent=win, defaultextension=".xlsx",
-                                            title="另存汇总，请使用新文件名",
-                                            filetypes=[("Excel", "*.xlsx")], initialfile="出入流量数据汇总.xlsx")
+        try:
+            suggested = monthly_reports() / f"{datetime.now():%Y%m%d_%H%M%S}_合并汇总.xlsx"
+            path = choose_workbook(win, suggested, "另存汇总，请在报表目录中使用新文件名")
+        except (ValueError, OSError, RuntimeError) as exc:
+            messagebox.showerror("无法保存汇总表", str(exc), parent=win)
+            return
         if path:
             enabled = adjust.get()
-            _export(win, button, lambda: merge_legacy(files, path, place, date, enabled), done)
+            _export(win, button, lambda: merge_legacy(files, workbook_path(path), place, date, enabled), done)
 
     def done(info):
         detail = f"已合并 {info['success_count']} 张明细表。\n{info['output_path']}"

@@ -5,6 +5,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -17,6 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 import cv2
 from PIL import Image, ImageDraw, ImageTk
 from ort_local import ort
+import storage
 
 
 CREDIT = "copy@drownedsnake"
@@ -27,17 +29,27 @@ GREEN, ORANGE = "#5cf0be", "#ffc179"
 FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "sans-serif"
 
 
-ACTIVE_MODEL = Path(__file__).resolve().parent / "models" / "active.json"
+ACTIVE_MODEL = storage.settings_dir() / "active.json"
 
 
 def remember_model(path):
+    if ACTIVE_MODEL.resolve() != ACTIVE_MODEL:
+        raise ValueError("行人模型设置不能保存到链接目录。")
     if path is None:
         ACTIVE_MODEL.unlink(missing_ok=True)
         return
     ACTIVE_MODEL.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ACTIVE_MODEL.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"model": str(Path(path).resolve())}, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, ACTIVE_MODEL)
+    _save_json(ACTIVE_MODEL, {"model": str(Path(path).resolve())})
+
+
+def _save_json(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def last_model():
@@ -154,7 +166,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.logo = apply_icon(root)
-        root.title("Flow26    |    本地客流工作台    2.3.2")
+        root.title("Flow26    |    本地客流工作台    2.3.3")
         root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
         root.minsize(955, 605)
         root.configure(bg=PAPER)
@@ -326,6 +338,8 @@ class App:
         short.pack(side="bottom", fill="x", pady=(9, 0))
         for idx, title in enumerate(("统计设置", "模型与机位")):
             self.button(short, title, lambda idx=idx: self.show_options(idx)).pack(side="left", padx=(0, 5))
+        self.data_folder = ttk.Button(short, text="数据目录", command=self.open_data_folder)
+        self.data_folder.pack(side="left", padx=(0, 5))
         self.parallel_label = ttk.Label(short, foreground=MUTED, text="并行进程 · 自动")
         self.parallel_label.pack(side="right")
         tools = ttk.Frame(main)
@@ -619,11 +633,7 @@ class App:
         return var
 
     def quick_train(self):
-        from quick_ui import open_quick, project_home
-        if not self.videos and not project_home().is_dir():
-            self.choose_folder()
-            if not self.videos:
-                return
+        from quick_ui import open_quick
         videos = [p for i, p in enumerate(self.videos) if i in self.checked]
         if not videos and self.videos:
             return messagebox.showinfo("一键训练", "请勾选需要训练的录像。", parent=self.root)
@@ -643,7 +653,7 @@ class App:
         if remember:
             try:
                 remember_model(path)
-            except OSError as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 messagebox.showwarning("仅本次生效", f"无法保存启动设置。{exc}", parent=self.root)
 
     def choose_model(self):
@@ -676,7 +686,10 @@ class App:
 
     def suggested_report(self):
         name = self.source_root.name if self.source_root else self.run_videos[0].stem
-        return self.run_videos[0].parent / f"{name}_客流_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+        name = "".join(c if c not in '<>:"/\\|?*' and ord(c) >= 32 else "_" for c in name)
+        name = name[:60].strip(" .") or "录像"
+        folder = storage.monthly_reports()
+        return storage.check_report(folder / f"{datetime.now():%Y%m%d_%H%M%S_%f}_{name}_客流.xlsx")
 
     def save_report(self):
         if self.running or not self.results:
@@ -684,8 +697,15 @@ class App:
         if self.report_dialog and self.report_dialog.win.winfo_exists():
             self.report_dialog.win.lift()
             return
-        self.report_dialog = SaveDialog(self.root, self.results, self.draft, self.suggested_report(),
-                                        self.saved, skipped=len(self.videos)-len(self.run_videos))
+        try:
+            self.report_dialog = SaveDialog(self.root, self.results, self.draft, self.suggested_report(),
+                                            self.saved, skipped=len(self.videos)-len(self.run_videos))
+        except (OSError, ValueError) as exc:
+            self.report_error(self.root, exc)
+
+    def report_error(self, parent, exc):
+        messagebox.showerror("无法使用报表目录", f"{exc}\n请检查 {storage.reports_dir()} 的写入权限和空间。"
+                             "\n本次统计结果已保留，请修复后再保存。", parent=parent)
 
     def saved(self, path, review=False):
         self.output = path
@@ -698,15 +718,18 @@ class App:
 
     def save_review(self, parent, rows, draft):
         from dataclasses import replace
-        source = self.original_output or self.suggested_report()
         if draft is None:
             draft = replace(self.draft, path="")
         def complete(path):
             self.saved(path, review=True)
             messagebox.showinfo("复核表已保存", str(path), parent=parent)
-        self.report_dialog = SaveDialog(parent, rows, draft, source.with_name(source.stem+"_复核.xlsx"),
-                                        complete, review=True, protected=self.original_output,
-                                        skipped=len(self.videos)-len(self.run_videos))
+        try:
+            source = self.original_output or self.suggested_report()
+            self.report_dialog = SaveDialog(parent, rows, draft, source.with_name(source.stem+"_复核.xlsx"),
+                                            complete, review=True, protected=self.original_output,
+                                            skipped=len(self.videos)-len(self.run_videos))
+        except (OSError, ValueError) as exc:
+            self.report_error(parent, exc)
         return draft
 
     def may_replace_results(self):
@@ -851,14 +874,16 @@ class App:
                 validate_regions(self.region, self.exclusion)
                 if self.points or not self.screen:
                     validate_gate(self.points, self.region)
-                fn = filedialog.asksaveasfilename(parent=self.options_window, title="保存机位", defaultextension=".json",
+                fn = filedialog.asksaveasfilename(parent=self.options_window, title="保存机位到 Settings / Presets",
+                                                   initialdir=str(storage.ensure_presets()), defaultextension=".json",
                                                    filetypes=[("机位设置", "*.json")])
                 if fn:
-                    Path(fn).write_text(json.dumps(self.current_gate(), indent=2), encoding="utf8")
+                    _save_json(storage.check_preset(fn), self.current_gate())
             else:
                 fn = (Path(__file__).resolve().parent / "presets" /
                       ("shop-window.json" if self.screen else "mall-passage.json") if example else
                       filedialog.askopenfilename(parent=self.options_window, title="加载机位",
+                                                 initialdir=str(storage.ensure_presets()),
                                                  filetypes=[("机位设置", "*.json")]))
                 if not fn:
                     return
@@ -1163,14 +1188,20 @@ class App:
             messagebox.showerror("检测失败", message, parent=self.root)
 
     def open_folder(self):
-        folder = str(self.output.parent)
+        self.show_directory(self.output.parent)
+
+    def open_data_folder(self):
+        self.show_directory(storage.DATA_ROOT)
+
+    def show_directory(self, path):
+        folder = str(path)
         try:
             if sys.platform == "win32":
                 os.startfile(folder)
             else:
                 subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", folder])
         except OSError:
-            messagebox.showinfo("结果目录", folder)
+            messagebox.showinfo("数据目录", folder, parent=self.root)
 
     def close(self):
         trainer = getattr(self.root, "training_window", None)
@@ -1200,5 +1231,15 @@ if __name__ == "__main__":
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DrownedSnake.Flow26")
     window = tk.Tk()
+    try:
+        storage.prepare_desktop()
+    except (OSError, ValueError) as exc:
+        window.withdraw()
+        messagebox.showerror("无法写入安装目录",
+                             f"无法使用 {storage.DATA_ROOT}。\n{exc}\n"
+                             "请检查安装目录的写入权限和可用空间，或将 Flow26 安装在有写入权限的目录。",
+                             parent=window)
+        window.destroy()
+        sys.exit(1)
     App(window)
     window.mainloop()

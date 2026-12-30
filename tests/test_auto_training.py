@@ -14,7 +14,8 @@ class AutoTrainingTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.run_dir = Path(tmp.name)
+        self.run_dir = Path(tmp.name).resolve()
+        self.enterContext(patch("storage.DATA_ROOT", self.run_dir / "Flow26Data"))
         self.logs = []
         self.stop = threading.Event()
         self.options = {"requested_device": "auto"}

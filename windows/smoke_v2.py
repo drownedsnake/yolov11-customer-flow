@@ -48,13 +48,14 @@ def exercise_windows(tmp, paths, project):
     from unittest.mock import patch
 
     import local_app
+    import storage
     from attributes_ui import open_attributes
     from openpyxl import load_workbook
     from training_ui import Training
 
     root = tk.Tk()
     errors = []
-    report = tmp / "checkbox.xlsx"
+    report = storage.reports_dir() / "checkbox.xlsx"
     root.report_callback_exception = lambda kind, value, tb: errors.append(f"{kind.__name__}: {value}")
 
     def unexpected_dialog(title, message, **kwargs):
@@ -67,11 +68,15 @@ def exercise_windows(tmp, paths, project):
                 f"button={app.action.state()}, status={app.status.cget('text')!r}, errors={errors!r}")
 
     try:
-        with patch.object(local_app, "ACTIVE_MODEL", tmp / "active-test.json"), patch.object(
+        with patch.object(local_app, "ACTIVE_MODEL", storage.settings_dir() / "active.json"), patch.object(
                 messagebox, "showerror", side_effect=unexpected_dialog), patch.object(
                 messagebox, "showwarning", side_effect=unexpected_dialog):
             app = local_app.App(root)
             root.update()
+            assert app.data_folder.winfo_viewable()
+            with patch.object(app, "show_directory") as show:
+                app.data_folder.invoke()
+                show.assert_called_once_with(storage.DATA_ROOT)
             assert app.credit.winfo_viewable() and app.credit.cget("text") == "copy@drownedsnake"
             assert app.credit.winfo_width() >= app.credit.winfo_reqwidth()
             assert app.brand.winfo_viewable() and app.logo.width() == 40
@@ -152,6 +157,12 @@ def exercise_windows(tmp, paths, project):
             dialog.fields["place"].set("门口")
             dialog.fields["date_label"].set("2026-12-25")
             dialog.fields["start"].set("08:30")
+            assert Path(dialog.fields["path"].get()).parent == storage.monthly_reports()
+            external = paths[0].parent / "禁止外写.xlsx"
+            dialog.fields["path"].set(str(external))
+            dialog.save_button.invoke()
+            assert not dialog.busy and not external.exists()
+            dialog.fields["path"].set("")
             dialog.save_button.invoke()
             assert not dialog.busy and "保存位置" in dialog.notice.cget("text"), diagnostic()
             dialog.cancel()
@@ -192,7 +203,7 @@ def exercise_windows(tmp, paths, project):
             assert app.split_labels["forward"].winfo_viewable() and app.split_labels["reverse"].winfo_viewable()
             assert app.results[0]["screen_direction"] == "down"
             assert "男" in app.split_labels["forward"].cget("text") and "女" in app.split_labels["reverse"].cget("text")
-            quick_project = tmp / "quick"
+            quick_project = storage.training_project()
             quick = QuickTraining(tk.Toplevel(root), app.use_model, None, paths[1:], quick_project)
             assert quick.credit.cget("text") == "copy@drownedsnake"
             quick.begin(paths[1:])
@@ -213,6 +224,10 @@ def exercise_windows(tmp, paths, project):
             window = tk.Toplevel(root)
             trainer = Training(window, lambda p: None, None)
             root.update()
+            while trainer.task and not errors and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.02)
+            assert not errors and trainer.project == quick_project and len(trainer.samples) == len(quick.samples)
             assert trainer.question.winfo_viewable()
             with patch("local_app.webbrowser.open", return_value=True) as browser:
                 trainer.question.invoke()
@@ -223,6 +238,7 @@ def exercise_windows(tmp, paths, project):
             window.destroy()
             root.update_idletasks()
             assert not errors, errors
+            assert set(paths[0].parent.iterdir()) == set(paths)
     finally:
         root.destroy()
     print("Desktop app loaded the clips and both training windows.", flush=True)
@@ -305,7 +321,9 @@ def inspect_batch(tmp, paths, person, appearance):
     # A synthetic clip may contain no automatic detections. Exercise manual
     # additions through the same ledger that the review window writes.
     rows[0]["additions"] = [(paths[0].name, "reverse", None, 2, .2, None, None, None, "female", None)]
-    report = write_flow_report(rows, tmp / "客流汇总.xlsx", place="门店", adjust=True, back_direction="reverse")
+    import storage
+    report = write_flow_report(rows, storage.monthly_reports() / "客流汇总.xlsx", place="门店",
+                               adjust=True, back_direction="reverse")
     book = load_workbook(report, read_only=True, data_only=True)
     try:
         assert book.sheetnames[0] == "汇总"
@@ -335,17 +353,24 @@ def check(tmp, gui):
         import torch
         print("Portable PyTorch", torch.__version__)
     import attributes
+    import storage
 
-    project = tmp / "门店 测试"
-    project.mkdir()
-    with patch.object(attributes, "ACTIVE", tmp / "active-appearance.json"):
+    with patch.object(storage, "DATA_ROOT", tmp / "Flow26Data"), patch.object(tempfile, "tempdir", tempfile.tempdir), \
+            patch.object(attributes, "ACTIVE", tmp / "Flow26Data/Settings/active-attributes.json"):
+        storage.prepare_desktop()
+        project = storage.ensure_project(storage.projects_dir() / "门店 测试")
         clips = make_clips(tmp / "测试录像")
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in clips}
         if gui:
             exercise_windows(tmp, clips, project)
         try:
             appearance = train_appearance(tmp, project)
             person = train_person(clips, project)
             inspect_batch(tmp, clips, person, appearance)
+            assert appearance.is_relative_to(project / "attribute_runs")
+            assert person.is_relative_to(project / "training")
+            assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in clips[0].parent.iterdir()} == before
+            print("Installation data folders verified. Source recordings unchanged.", flush=True)
         except Exception:
             for log in project.rglob("*.log"):
                 print(log.name, log.read_text(encoding="utf8", errors="replace")[-1600:])

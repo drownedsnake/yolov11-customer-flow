@@ -1,18 +1,17 @@
 """Compact review loop for the workbench's checked videos and one persistent project."""
-import os
 from pathlib import Path
 from queue import Empty
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from local_app import FONT, MUTED
-from training_ui import Training
+from storage import ensure_project, training_project
+from training_ui import Training, choose_history, merge_history
 
 
 def project_home():
-    base = os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share"
-    return Path(base) / "Flow26" / "Training"
+    return training_project()
 
 
 def open_quick(root, on_ready, weights, videos):
@@ -28,27 +27,6 @@ def open_quick(root, on_ready, weights, videos):
     win.grab_set()
     panel.begin(videos)
     return win
-
-
-def merge_history(project, folder, log, stop):
-    from attributes import TAGS, import_photos
-    from dataset_import import import_dataset
-
-    folder = Path(folder).resolve()
-    if folder.name == "samples":
-        folder = folder.parent
-    if folder == Path(project).resolve():
-        raise ValueError("当前项目已自动包含，无需再次合入。")
-    frames = (folder / "samples").is_dir()
-    photos = folder / "attribute_photos"
-    if not frames and not photos.is_dir():
-        raise ValueError("请选择包含 samples 或 attribute_photos 的 Flow26 训练项目。")
-    if frames:
-        import_dataset(project, folder, progress=log, stop=stop)
-    for label in TAGS:
-        if (photos / label).is_dir():
-            n, duplicates, invalid = import_photos(project, photos / label, label, progress=log, stop=stop)
-            log(f"已合入 {n} 张分类照片，重复 {duplicates} 张，无效 {invalid} 张。")
 
 
 class QuickTraining(Training):
@@ -146,7 +124,7 @@ class QuickTraining(Training):
     def merge_history(self):
         if not self.may_leave():
             return
-        old = filedialog.askdirectory(parent=self.win, title="合入以前的 Flow26 项目和分类照片")
+        old = choose_history(self.win)
         if old:
             self.begin(source=old)
 
@@ -166,9 +144,10 @@ class QuickTraining(Training):
         def work():
             try:
                 from quick_training import run_quick
+                project = ensure_project(self.project)
                 if source:
-                    merge_history(self.project, source, log, self.stop)
-                info = run_quick(self.project, videos, weights=self.weights, progress=log, stop=self.stop)
+                    merge_history(project, source, log, self.stop)
+                info = run_quick(project, videos, weights=self.weights, progress=log, stop=self.stop)
                 self.events.put(("result", info))
             except InterruptedError:
                 self.events.put(("stopped", "已停止，已确认的标注保留。"))
@@ -217,6 +196,9 @@ class QuickTraining(Training):
         phase = {"review": "请确认标注", "done": "训练完成", "unchanged": "数据没有变化",
                  "partial": "部分训练完成", "insufficient": "还需要一些标注", "error": "请检查训练数据"}
         self.phase.set(phase.get(info["status"], "处理完成"))
+        if not self.samples and not info["male"] and not info["female"] and not info["errors"]:
+            self.phase.set("等待导入样本")
+            self.log("可点上方“合入往期项目”读取原标注和分类照片，或返回工作台勾选录像后点“一键训练”。")
         if info.get("detector") and info.get("activate") and not self.stop.is_set():
             try:
                 self.on_ready(str(info["detector"]))

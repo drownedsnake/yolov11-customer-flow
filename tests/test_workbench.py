@@ -44,10 +44,11 @@ class WorkbenchTests(unittest.TestCase):
             App.quick_train(app)
             launch.assert_not_called()
 
-    def test_old_photo_import_is_deduplicated_and_project_is_outside_installation(self):
-        with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", LOCALAPPDATA=temp):
+    def test_old_photo_import_is_deduplicated_and_project_is_inside_installation(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", LOCALAPPDATA=temp), \
+                patch("storage.DATA_ROOT", Path(temp).resolve() / "安装" / "Flow26Data") as root:
             path = project_home()
-            self.assertEqual(path, Path(temp) / "Flow26" / "Training")
+            self.assertEqual(path, root / "Training" / "Default")
             old = Path(temp) / "old"
             for tag, level in (("male", 10), ("female", 120)):
                 folder = old / "attribute_photos" / tag
@@ -56,6 +57,7 @@ class WorkbenchTests(unittest.TestCase):
             for _ in range(2):
                 merge_history(path, old, lambda line: None, None)
             self.assertEqual(len(list((path / "attribute_photos").glob("*/*.jpg"))), 2)
+            self.assertFalse((Path(temp) / "Flow26").exists())
             self.assertEqual(list_samples(path), [])
             with self.assertRaises(ValueError):
                 merge_history(path, path, lambda line: None, None)
