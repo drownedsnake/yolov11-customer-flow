@@ -19,6 +19,7 @@ def run(*cmd, cwd=ROOT):
 
 
 def build():
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or sys.maxsize < 2**32:
         raise RuntimeError("Use Windows x64 with CPython 3.12.")
     if APP.parent.exists():
@@ -65,7 +66,7 @@ def build():
     with tempfile.TemporaryDirectory() as tmp:
         os.environ.update(YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false", YOLO_CONFIG_DIR=tmp,
                           MPLCONFIGDIR=tmp)
-        run(EXE, "-s", "-c", "import tkinter, torch, torchvision, cv2, ultralytics, onnxruntime; "
+        run(EXE, "-s", "-c", "import tkinter, torch, torchvision, cv2, ultralytics; from ort_local import ort; "
             "assert torch.version.cuda is None; print(torch.__version__)", cwd=APP)
         run(EXE, "-s", "-c", "import sys; sys.path.insert(0, 'gpu'); import torch, torchvision; "
             "assert torch.version.cuda == '12.8'; print(torch.__version__, torchvision.__version__)", cwd=APP)

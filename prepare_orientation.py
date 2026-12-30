@@ -135,7 +135,7 @@ def convert(raw):
 
 def verify(blob):
     """Compare with the original unmodified Paddle graph via OpenVINO CPU FP32."""
-    import onnxruntime as ort
+    from ort_local import ort
 
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1

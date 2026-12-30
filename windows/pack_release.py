@@ -45,7 +45,7 @@ def make_bridge(full, bridge):
 
 def pack():
     archive = Path("Flow26-Windows-x64.zip")
-    archive = archive.rename("Flow26-Windows-x64-v2.2.0.zip")
+    archive = archive.rename("Flow26-Windows-x64-v2.2.1.zip")
     dest = Path("uploads")
     dest.mkdir()
     bridge = Path("Flow26-bridge.zip")

@@ -164,17 +164,58 @@ def _parallel(jobs, count, notify, stop, preview):
             process.close()
 
 
+def _plus_seconds(start, value, *, duration=False):
+    if start is None or value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(seconds) or seconds < 0 or (duration and not seconds):
+        return None
+    try:
+        return start + timedelta(seconds=seconds)
+    except OverflowError as exc:
+        raise ValueError("录像时间超出可用范围，请检查首段开始时间和片长。") from exc
+
+
 def _timeline(rows, current):
+    """Apply the clock to fresh working rows, never carrying time across a gap."""
     for row in rows:
-        if current is None or row["error"]:
+        if row.get("error"):
             current = None
-            continue
-        row["start_time"] = current.isoformat(sep=" ")
-        for i, event in enumerate(row["events"]):
-            if event[4] is not None:
-                instant = current + timedelta(seconds=event[4])
-                row["events"][i] = (*event[:5], instant.isoformat(sep=" ", timespec="milliseconds"), *event[6:])
-        current = current + timedelta(seconds=row["video_seconds"]) if row["video_seconds"] else None
+        end = _plus_seconds(current, row.get("video_seconds"), duration=True)
+        row["start_time"] = current.isoformat(sep=" ") if current else None
+        row["end_time"] = end.isoformat(sep=" ") if end else None
+        for field in ("events", "additions"):
+            for i, event in enumerate(row.get(field, ())):
+                instant = _plus_seconds(current, event[4])
+                stamp = instant.isoformat(sep=" ", timespec="milliseconds") if instant else None
+                if event[5] != stamp or not isinstance(event, tuple):
+                    row[field][i] = (*event[:5], stamp, *event[6:])
+        current = end
+
+
+def retime_results(rows, start_time):
+    """Rebuild an export timeline from clip-relative offsets; None clears all clocks.
+
+    Events and manual additions share the same tuple format. Edits reference
+    event indices, so their order and the original relative offsets must stay
+    intact even when a different date splits an export across midnight.
+    """
+    if start_time is not None and not isinstance(start_time, datetime):
+        raise ValueError("起始时间应为日期时间。")
+    results = []
+    for source in rows:
+        row = dict(source)
+        for field in ("events", "additions"):
+            if field in source:
+                row[field] = list(source[field] or ())
+        if "edits" in source:
+            row["edits"] = dict(source["edits"] or {})
+        results.append(row)
+    _timeline(results, start_time)
+    return results
 
 
 def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, workers=0,

@@ -7,7 +7,7 @@ from queue import Empty, Queue
 from tkinter import filedialog, messagebox, ttk
 
 from reporting import (DIRECTIONS, LABELS, SCREEN_LABELS, _date, _events, _label,
-                       _screen_mode, merge_legacy, write_flow_report)
+                       _screen_mode, merge_legacy)
 
 
 def _export(window, button, action, complete):
@@ -160,14 +160,14 @@ def _preview(path, row, frame, point):
 
 
 class _Review:
-    def __init__(self, win, results, output, options, sources):
+    def __init__(self, win, results, sources, save_review):
         self.win = win
         self.rows = _snapshot(results)
         self.available = [r for r in self.rows if not r.get("error")]
         self.screen_mode = _screen_mode(self.rows)
         self.labels = SCREEN_LABELS if self.screen_mode else LABELS
-        self.output = Path(output)
-        self.options, self.sources = options, sources
+        self.save_review, self.sources = save_review, sources
+        self.draft = None
         self.pending = False
         self.render_job = None
         self.selected = None
@@ -374,27 +374,15 @@ class _Review:
             self.refresh(len(self.entries))
 
     def save(self):
-        dest = filedialog.asksaveasfilename(parent=self.win, title="另存复核表", defaultextension=".xlsx",
-                                            initialdir=str(self.output.parent),
-                                            initialfile=self.output.stem + "_复核.xlsx",
-                                            filetypes=[("Excel", "*.xlsx")])
-        if not dest:
-            return
-        if Path(dest).resolve() == self.output.resolve():
-            messagebox.showwarning("保留原表", "请选用新的文件名。", parent=self.win)
-            return
-        data = _snapshot(self.rows)
-        _export(self.win, self.save_button, lambda: write_flow_report(data, dest, **self.options),
-                lambda p: messagebox.showinfo("复核已保存", str(p), parent=self.win))
+        self.draft = self.save_review(self.win, _snapshot(self.rows), self.draft)
 
 
-def open_review(parent, results, output, place="", date_label="", adjust=False, back_direction=None, sources=None):
+def open_review(parent, results, sources, save_review):
     if not any(not r.get("error") for r in results):
         messagebox.showinfo("没有可复核的录像", "请先完成至少一段视频的分析。", parent=parent)
         return
     window = tk.Toplevel(parent)
     window.transient(parent)
     window.grab_set()
-    options = dict(place=place, date_label=date_label, adjust=adjust, back_direction=back_direction)
-    _Review(window, results, output, options, sources)
+    _Review(window, results, sources, save_review)
     return window

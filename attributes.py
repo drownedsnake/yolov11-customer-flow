@@ -55,7 +55,7 @@ def _cancel(stop):
 
 class Appearance:
     def __init__(self, path):
-        import onnxruntime as ort
+        from ort_local import ort
         opt = ort.SessionOptions()
         opt.intra_op_num_threads = 1
         opt.inter_op_num_threads = 1

@@ -117,7 +117,9 @@ def exercise_windows(tmp, paths, project):
             assert app.checked == {1} and options["videos"] == paths[1:], diagnostic()
             assert options["overrides"] == {str(paths[1]): dict(app.current_gate(), line=[])}, diagnostic()
             assert options["count_mode"] == "screen" and options["line"] == []
-            app.launch(options, report)
+            # Start directly from the action button. Nothing is written before explicit save.
+            app.action.invoke()
+            assert app.running and app.output is None and app.report_dialog is None, diagnostic()
             deadline = time.monotonic() + 180
             while app.running:
                 root.update()
@@ -130,10 +132,43 @@ def exercise_windows(tmp, paths, project):
             skipped = app.table.set("0", "state")
             assert "跳过" in skipped or "未选" in skipped, diagnostic()
             assert "完成" in app.table.set("1", "state"), diagnostic()
-            assert report.is_file() and report.stat().st_size, diagnostic()
+            assert app.output is None and not report.exists(), diagnostic()
+            dialog = app.report_dialog
+            assert dialog.win.winfo_exists() and "back" not in dialog.fields, diagnostic()
+            dialog.fields["place"].set("门口")
+            dialog.fields["date_label"].set("2026-12-25")
+            dialog.fields["start"].set("08:30")
+            dialog.save_button.invoke()
+            assert not dialog.busy and "保存位置" in dialog.notice.cget("text"), diagnostic()
+            dialog.cancel()
+            root.update()
+            assert not app.export.instate(["disabled"]) and not report.exists(), diagnostic()
+            with patch.object(messagebox, "askyesno", return_value=False):
+                app.close()
+                assert root.winfo_exists() and app.results, diagnostic()
+            app.export.invoke()
+            root.update()
+            dialog = app.report_dialog
+            assert dialog.fields["place"].get() == "门口" and dialog.fields["start"].get() == "08:30"
+            with patch("save_report.filedialog.asksaveasfilename", return_value=str(report)):
+                dialog.browse()
+            assert not report.exists()
+            with patch("save_report.write_flow_report", side_effect=PermissionError):
+                dialog.save_button.invoke()
+                while dialog.busy and not errors and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(.02)
+                assert not dialog.busy and not report.exists() and "无法写入" in dialog.notice.cget("text")
+            dialog.save_button.invoke()
+            while dialog.busy and not errors and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.02)
+            assert not errors and app.output == report and report.is_file() and report.stat().st_size, diagnostic()
             book = load_workbook(report, read_only=True, data_only=True)
             try:
                 assert "出现明细" in book.sheetnames and "过线明细" not in book.sheetnames, book.sheetnames
+                assert "门口 2026-12-25" in book["汇总"]["A1"].value
+                assert book["视频明细"]["C3"].value == "2026-12-25 08:30:00"
                 names = [row[0] for row in list(book["视频明细"].values)[2:]]
                 assert names == [paths[1].name], f"Excel rows={names!r}. {diagnostic()}"
             finally:

@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import cv2
 from PIL import Image, ImageDraw, ImageTk
-from onnxruntime import get_available_providers
+from ort_local import ort
 
 
 INK, MUTED, PAPER = "#152338", "#52647a", "#f2f5f9"
@@ -66,7 +66,7 @@ def read_first(path):
 
 from batch_flow import list_videos, run_batch, worker_count
 from crossing import validate_gate
-from reporting import write_flow_report
+from save_report import ReportDraft, SaveDialog
 
 
 def rescale(points, source, target):
@@ -76,28 +76,17 @@ def rescale(points, source, target):
             for x, y in points]
 
 
-def options_for_report(place, dates, adjust, direction):
-    return dict(place=place.strip(), date_label=dates.strip(), adjust=bool(adjust),
-                back_direction={"未设置": None, "正向": "forward", "反向": "reverse"}[direction])
-
-
-def _run(options, output, report, messages):
+def _run(options, messages):
     def notify(item):
         if item["state"] == "running" and messages.qsize() > 12:
             return
         messages.put(("progress", item))
     try:
         rows = run_batch(progress=notify, **options)
-        messages.put(("results", rows))
+        if options["stop"].is_set():
+            raise InterruptedError
         if any(not row.get("error") for row in rows):
-            try:
-                write_flow_report(rows, output, stop=options["stop"], **report)
-            except InterruptedError:
-                raise
-            except Exception as exc:
-                messages.put(("save_error", str(exc)))
-                return
-            messages.put(("done", None))
+            messages.put(("done", rows))
         else:
             messages.put(("error", "所有视频都处理失败。首个错误：" + rows[0]["error"]))
     except InterruptedError:
@@ -109,7 +98,7 @@ def _run(options, output, report, messages):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Flow26    |    本地客流工作台    2.2")
+        root.title("Flow26    |    本地客流工作台    2.2.1")
         root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
         root.minsize(955, 605)
         root.configure(bg=PAPER)
@@ -127,7 +116,9 @@ class App:
         self.custom = tk.BooleanVar()
         self.recursive = tk.BooleanVar(value=True)
         self.classify = tk.BooleanVar(value=True)
-        self.adjust = tk.BooleanVar()
+        self.draft = ReportDraft()
+        self.report_dialog = None
+        self.original_output = None
         self.fresh = True
         style = ttk.Style(root)
         style.theme_use("clam")
@@ -162,18 +153,20 @@ class App:
         self.queue_panel = right
         right.pack(side="right", fill="y", padx=(0, 16), pady=(0, 12))
         right.pack_propagate(False)
-        self.action = ttk.Button(right, text="开始统计并出表", style="Go.TButton", command=self.toggle)
+        self.action = ttk.Button(right, text="开始统计", style="Go.TButton", command=self.toggle)
         self.action.pack(side="bottom", fill="x", pady=(8, 0))
         actions = ttk.Frame(right)
         actions.pack(side="bottom", fill="x")
         self.review = ttk.Button(actions, text="复核与修正", command=self.review_events)
         self.review.pack(side="left", expand=True, fill="x", padx=(0, 4))
-        self.folder = ttk.Button(actions, text="打开结果目录", command=self.open_folder)
+        self.export = ttk.Button(actions, text="保存报表", command=self.save_report)
+        self.export.pack(side="left", expand=True, fill="x", padx=(0, 4))
+        self.folder = ttk.Button(actions, text="结果目录", command=self.open_folder)
         self.folder.pack(side="left", expand=True, fill="x")
         self.queue_widgets(right)
         self.options_window = tk.Toplevel(root)
         self.options_window.withdraw()
-        self.options_window.title("统计与出表设置")
+        self.options_window.title("统计与机位设置")
         self.options_window.transient(root)
         self.options_window.geometry("407x535")
         self.options_window.minsize(370, 490)
@@ -185,8 +178,8 @@ class App:
         tabs = ttk.Notebook(self.options_window, padding=6)
         tabs.pack(fill="both", expand=True)
         self.tabs = tabs
-        panel, forms, models = [ttk.Frame(tabs, padding=(7, 8)) for _ in range(3)]
-        for f, t in ((panel, "统计设置"), (forms, "出表"), (models, "模型与机位")):
+        panel, models = [ttk.Frame(tabs, padding=(7, 8)) for _ in range(2)]
+        for f, t in ((panel, "统计设置"), (models, "模型与机位")):
             tabs.add(f, text=t)
         self.workers = self.field(panel, "并行进程（0 自动）", "0")
         self.conf = self.field(panel, "检测置信度", "0.25")
@@ -202,18 +195,7 @@ class App:
         self.hint(self.screen_options, "画面人数按每段视频的跟踪编号去重。默认连续识别 2 帧即计入，无需移动或过线。短暂遮挡后若跟踪编号改变，可能重复计数。")
         self.hint(self.screen_options, "按多帧朝向区分背面，正面或侧面再判断男女。每条记录只归入一个类别，关闭男女估计仍会统计背面。")
         self.hint(panel, "按轨迹综合多帧作外观估计。不能确定的样本仍计入总数。人群密集建议逐帧检测。")
-        self.place = self.field(forms, "商圈 / 地点", "", width=18)
-        self.date_label = self.field(forms, "报表日期", "", width=18)
-        self.start = self.field(forms, "首段开始", "", width=18)
-        self.back_fields = ttk.Frame(forms)
-        self.back = self.field(self.back_fields, "背面方向", "未设置", ["未设置", "正向", "反向"])
-        self.back_text = ttk.Frame(forms)
-        self.hint(self.back_text, "画面模式按人体朝向判断背面。男、女、背面、未判定四项合计等于总人数。")
-        self.hint(forms, "连续录像可填起始时间，如 2026-12-25 08:30:00。按列表顺序累计各片实际时长。不连续请留空。报表日期仅用于标题。")
-        self.hint(self.back_fields, "按实际机位设置哪个方向背对镜头。未设置时背面人数留空。")
-        self.check(forms, "附加旧表修正列", self.adjust)
-        self.hint(forms, "80–120 人按 75%，超过 120 人按 2/3。原始人数和过线明细会保留。")
-        devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in get_available_providers() else [])
+        devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in ort.get_available_providers() else [])
         self.device = self.field(models, "计数设备", "CPU", devices)
         self.hint(models, "此设备仅用于客流检测。训练会自动测试 NVIDIA 显卡并优先使用可用显卡。")
         self.model = ttk.Label(models, text="行人检测 · Flow26n", wraplength=264, font=(FONT, -14, "bold"))
@@ -257,7 +239,7 @@ class App:
         self.status.pack(side="bottom", fill="x", pady=(7, 0))
         short = ttk.Frame(main)
         short.pack(side="bottom", fill="x", pady=(9, 0))
-        for idx, title in enumerate(("统计设置", "出表设置", "模型与机位")):
+        for idx, title in enumerate(("统计设置", "模型与机位")):
             self.button(short, title, lambda idx=idx: self.show_options(idx)).pack(side="left", padx=(0, 5))
         self.parallel_label = ttk.Label(short, foreground=MUTED, text="并行进程 · 自动")
         self.parallel_label.pack(side="right")
@@ -376,10 +358,9 @@ class App:
             widget.pack_forget()
             if name == kind:
                 widget.pack(side="left")
-        for pane in (self.screen_options, self.cross_options, self.back_text, self.back_fields):
+        for pane in (self.screen_options, self.cross_options):
             pane.pack_forget()
         (self.screen_options if self.screen else self.cross_options).pack(fill="x")
-        (self.back_text if self.screen else self.back_fields).pack(fill="x")
         self.rule.configure(text="出现即计 · 每段内同一轨迹只计一次" if self.screen else "双向过线 · 每次穿越计一次")
         self.example_btn.configure(text="加载右侧橱窗排除示例" if self.screen else "加载商场通道示例")
         for item in self.counts.values():
@@ -579,12 +560,48 @@ class App:
     def review_events(self):
         from report_ui import open_review
         sources = {r["video"]: path for r, path in zip(self.results, self.run_videos, strict=True)}
-        options = self.report_settings() if self.run_mode == self.count_mode.get() else self.run_report
-        open_review(self.root, self.results, self.output, sources=sources, **options)
+        open_review(self.root, self.results, sources, self.save_review)
 
-    def report_settings(self):
-        return options_for_report(self.place.get(), self.date_label.get(), self.adjust.get(),
-                                  "未设置" if self.screen else self.back.get())
+    def suggested_report(self):
+        name = self.source_root.name if self.source_root else self.run_videos[0].stem
+        return self.run_videos[0].parent / f"{name}_客流_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+
+    def save_report(self):
+        if self.running or not self.results:
+            return
+        if self.report_dialog and self.report_dialog.win.winfo_exists():
+            self.report_dialog.win.lift()
+            return
+        self.report_dialog = SaveDialog(self.root, self.results, self.draft, self.suggested_report(),
+                                        self.saved, skipped=len(self.videos)-len(self.run_videos))
+
+    def saved(self, path, review=False):
+        self.output = path
+        if not review:
+            self.original_output = path
+        bad = sum(bool(r.get("error")) for r in self.results)
+        self.status.configure(text=f"已保存{'复核表' if review else '报表'}    成功 {len(self.results)-bad} 段，"
+                                   f"失败 {bad} 段    ·    {path.name}")
+        self.enable_controls()
+
+    def save_review(self, parent, rows, draft):
+        from dataclasses import replace
+        source = self.original_output or self.suggested_report()
+        if draft is None:
+            draft = replace(self.draft, path="")
+        def complete(path):
+            self.saved(path, review=True)
+            messagebox.showinfo("复核表已保存", str(path), parent=parent)
+        self.report_dialog = SaveDialog(parent, rows, draft, source.with_name(source.stem+"_复核.xlsx"),
+                                        complete, review=True, protected=self.original_output,
+                                        skipped=len(self.videos)-len(self.run_videos))
+        return draft
+
+    def may_replace_results(self):
+        if not self.results or self.output:
+            return True
+        return messagebox.askyesno("报表尚未保存", "继续将丢弃本批检测结果。确定不保存吗？"
+                                   "如需保留，请选“否”后点击“保存报表”。", default="no", parent=self.root)
 
     def choose_video(self):
         paths = filedialog.askopenfilenames(title="选择视频 · Ctrl+A 全选，Ctrl 或 Shift 多选", filetypes=[
@@ -613,7 +630,10 @@ class App:
                 bad.add(i)
         else:
             return messagebox.showerror("无法导入", "没有可解码的录像，请检查文件或视频编码。", parent=self.root)
+        if not self.may_replace_results():
+            return
         self.source_root = Path(folder).absolute() if folder else None
+        self.report_dialog = self.original_output = None
         self.videos, self.results, self.progress, self.output = files, [], {}, None
         self.run_indices, self.run_videos = [], []
         self.checked = set(range(len(files)))
@@ -800,9 +820,11 @@ class App:
         self.failed_filter.state(["!disabled" if can_retry and not self.running else "disabled"])
         self.action.state(["!disabled" if self.running or self.checked else "disabled"])
         if not self.running:
-            self.action.configure(text=f"开始统计并出表   ·   已选 {len(self.checked)} 段")
+            self.action.configure(text=f"开始统计   ·   已选 {len(self.checked)} 段")
         self.folder.state(["!disabled" if self.output and self.output.exists() and not self.running else "disabled"])
-        self.review.state(["!disabled" if self.results and not self.running else "disabled"])
+        for widget in (self.review, self.export):
+            widget.state(["!disabled" if self.results and not self.running else "disabled"])
+        self.export.configure(style="Go.TButton" if self.results and not self.output else "TButton")
         self.review.configure(text="复核与修正" if not self.results or self.run_mode == self.count_mode.get()
                              else "复核上次结果")
         self.canvas.configure(cursor="arrow" if self.running else ("crosshair" if self.video else "hand2"))
@@ -882,16 +904,13 @@ class App:
         if self.screen:
             from orientation import get_orientation
             get_orientation()
-        start_time = datetime.fromisoformat(self.start.get().strip()) if self.start.get().strip() else None
-        if start_time and start_time.tzinfo:
-            raise ValueError("请输入不带时区的录像本地时间。")
         from attributes import BASE, active_model, get_classifier
         model = active_model() or BASE
         if self.classify.get():
             get_classifier(model)
         return dict(videos=selected, root=self.source_root, count_mode=self.count_mode.get(), **default,
                     overrides=custom, weights=self.weights,
-                    workers=workers, start_time=start_time, device=self.device.get().lower(),
+                    workers=workers, device=self.device.get().lower(),
                     confidence=confidence, skip_frames=stride, margin=margin, confirm_frames=confirm,
                     rearm_seconds=rearm, anchor="foot" if not self.screen and self.anchor.get()=="脚点" else "center",
                     classify=self.classify.get(), attribute_model=str(model), attribute_threshold=threshold)
@@ -905,26 +924,20 @@ class App:
         try:
             options = self.settings()
         except Exception as exc:
-            messagebox.showerror("设置有误", f"{exc}\n请检查统计参数、绘制区域和出表时间。", parent=self.root)
+            messagebox.showerror("设置有误", f"{exc}\n请检查统计参数和绘制区域。", parent=self.root)
             return
-        if options["start_time"] and len(options["videos"]) != len(self.videos):
-            if not messagebox.askokcancel("核对录像时间", "只按所选视频的片长连续累计，跳过的时段不会计入时间。"
-                                           "若录像不连续，请先清空出表设置中的首段开始时间。", parent=self.root):
-                return
-        name = self.source_root.name if self.source_root else options["videos"][0].stem
-        output = filedialog.asksaveasfilename(title="保存客流统计表", defaultextension=".xlsx",
-                    initialfile=f"{name}_客流_{datetime.now():%Y%m%d_%H%M%S}.xlsx", filetypes=[("Excel", "*.xlsx")])
-        if not output:
-            return
-        self.launch(options, Path(output))
+        if self.may_replace_results():
+            self.launch(options)
 
-    def launch(self, options, output):
+    def launch(self, options):
+        self.draft = self.draft.next_batch()
+        self.report_dialog = self.original_output = None
         self.run_mode = options["count_mode"]
         self.run_videos = list(options["videos"])
         index = {p: i for i,p in enumerate(self.videos)}
         self.run_indices = [index[path] for path in self.run_videos]
         self.stop = threading.Event()
-        self.output, self.results, self.progress, self.running = output, [], {}, True
+        self.output, self.results, self.progress, self.running = None, [], {}, True
         self.preview = None
         self.set_counts(0, 0)
         self.bar["value"] = 0
@@ -943,8 +956,7 @@ class App:
         self.last_preview = self.last_rotate = 0.
         self.preview_index = -1
         options["stop"] = self.stop
-        self.run_report = self.report_settings()
-        threading.Thread(target=_run, args=(options, output, self.run_report, self.messages), daemon=True).start()
+        threading.Thread(target=_run, args=(options, self.messages), daemon=True).start()
         self.root.after(50, self.poll)
 
     def on_progress(self, data):
@@ -990,9 +1002,6 @@ class App:
                 break
             if kind == "progress":
                 self.on_progress(data)
-            elif kind == "results":
-                self.results = data
-                self.status.configure(text="正在汇总各视频和统计明细…")
             else:
                 self.finish(kind, data)
                 return
@@ -1003,7 +1012,11 @@ class App:
         if self.closing:
             self.root.destroy()
             return
-        self.action.configure(text="开始统计并出表", style="Go.TButton")
+        if kind == "done" and self.stop.is_set():
+            kind = "cancelled"
+        if kind == "done":
+            self.results = message
+        self.action.configure(text="开始统计", style="Go.TButton")
         if kind in ("cancelled", "error"):
             for i in self.run_indices:
                 if self.progress.get(i, {}).get("state") not in ("done", "error"):
@@ -1018,14 +1031,14 @@ class App:
         if kind == "done":
             bad = sum(bool(r["error"]) for r in self.results)
             self.bar["value"] = 100
-            self.status.configure(text=f"已出表    成功 {len(self.results)-bad} 段，失败 {bad} 段    ·    {self.output.name}")
-            if bad:
-                messagebox.showwarning("部分视频失败", f"{bad} 段无法处理，原因见表内异常记录。失败项未计入总人数。")
+            self.status.configure(text=f"检测完成    成功 {len(self.results)-bad} 段，失败 {bad} 段"
+                                       "    ·    尚未保存，点击“保存报表”继续")
+            self.save_report()
         elif kind == "cancelled":
             self.status.configure(text="任务已停止，已保存的报表不受影响。")
         else:
-            self.status.configure(text="报表未保存，可点击复核与修正另存。" if kind == "save_error" else "检测失败")
-            messagebox.showerror("保存失败" if kind == "save_error" else "检测失败", message, parent=self.root)
+            self.status.configure(text="检测失败")
+            messagebox.showerror("检测失败", message, parent=self.root)
 
     def open_folder(self):
         folder = str(self.output.parent)
@@ -1043,6 +1056,9 @@ class App:
             trainer.lift()
             trainer.focus_set()
             return
+        if self.report_dialog and self.report_dialog.win.winfo_exists():
+            self.report_dialog.win.lift()
+            return
         if self.closing:
             return
         if self.running and not messagebox.askyesno("退出", "是否停止当前检测并退出？"):
@@ -1051,7 +1067,7 @@ class App:
         if self.running:
             self.closing = True
             self.toggle()
-        else:
+        elif self.may_replace_results():
             self.root.destroy()
 
 

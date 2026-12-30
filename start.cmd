@@ -4,6 +4,7 @@ cd /d "%~dp0"
 set "PYTHONHOME="
 set "PYTHONPATH="
 set "PYTHONUTF8=1"
+set "ORT_DISABLE_TELEMETRY=1"
 if exist "python\python.exe" goto portable
 if exist "Flow26.exe" goto incomplete
 if exist ".venv\Scripts\python.exe" goto source

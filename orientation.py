@@ -29,7 +29,7 @@ def preprocess(crops):
 
 class Orientation:
     def __init__(self, path):
-        import onnxruntime as ort
+        from ort_local import ort
 
         self.path = Path(path)
         opts = ort.SessionOptions()

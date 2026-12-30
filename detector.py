@@ -7,7 +7,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import onnxruntime as ort
+from ort_local import ort
 
 from prepare_model import DEFAULT_MODEL
 
