@@ -1,0 +1,58 @@
+name: Verify Windows installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  ORT_DISABLE_TELEMETRY: '1'
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PIP_NO_CACHE_DIR: '1'
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build both training runtimes and prepare all local models
+        run: python windows/build_portable.py
+      - name: Package Windows payload
+        working-directory: dist
+        run: 7z.exe a -tzip -mx=3 -mmt=2 -bso0 "..\Flow26-Windows-x64.zip" Flow26
+      - name: Compile installer and generate verified volumes
+        id: setup
+        run: python windows/pack_release.py
+      - name: Install from offline volumes
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Flow26 Test'
+          $process = Start-Process -FilePath .\uploads\Flow26-Setup.exe -ArgumentList @('/test', ('"' + $dest + '"')) -Wait -PassThru
+          if (Test-Path "$dest.log") { Get-Content "$dest.log" | Select-Object -Last 5 }
+          if ($process.ExitCode -ne 0 -or !(Test-Path "$dest\Flow26.exe")) { throw "Installation failed" }
+      - name: Exercise desktop, incremental training, dual workers, Excel export and reload
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'Flow26 Test')
+          .\python\python.exe -s -B windows\smoke_v2.py
+      - name: Verify installation-local data, counting, orientation and export
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'Flow26 Test')
+          $env:TCL_LIBRARY = "$PWD\python\tcl\tcl8.6"
+          $env:TK_LIBRARY = "$PWD\python\tcl\tk8.6"
+          foreach ($test in @("test_presence.py", "test_orientation.py", "test_screen_report.py", "test_retime.py", "test_save_report.py", "test_direction_counts.py", "test_direction_report.py", "test_quick_training.py", "test_workbench.py", "test_storage.py", "test_runtime_storage.py", "test_training_storage.py")) {
+            .\python\python.exe -s -B -m unittest discover -s tests -p $test -v
+            if ($LASTEXITCODE) { throw "Failed $test" }
+          }
+      - name: Keep the verified Windows payload for manual review
+        uses: actions/upload-artifact@v7
+        with:
+          name: Flow26-Windows-x64
+          path: uploads/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

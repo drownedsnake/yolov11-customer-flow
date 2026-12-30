@@ -1,0 +1,18 @@
+PP-Human / PP-LCNet pedestrian attributes
+Copyright (c) 2022 PaddlePaddle Authors. All Rights Reserved.
+Source project and model:
+https://github.com/PaddlePaddle/PaddleDetection/blob/release/2.8/deploy/pipeline/docs/tutorials/pphuman_attribute_en.md
+https://bj.bcebos.com/v1/paddledet/models/pipeline/PPLCNet_x1_0_person_attribute_945_infer.zip
+https://github.com/PaddlePaddle/PaddleDetection/blob/release/2.8/deploy/pipeline/pphuman/attr_infer.py
+
+The upstream PaddleDetection project uses the Apache License, Version 2.0.
+A copy is included in this directory as Intel-OMZ-Apache-2.0.txt. Its content
+is byte-for-byte identical to PaddleDetection release/2.8 LICENSE.
+https://github.com/PaddlePaddle/PaddleDetection/blob/release/2.8/LICENSE
+
+Flow26 modifications: prepare_orientation.py converts the verified FP32
+checkpoint to an ONNX graph and keeps only the original Front, Side, Back and
+Female outputs (indices 23, 24, 25, 22). The model has independent sigmoid
+scores, not calibrated probabilities. Orientation refers to the displayed
+body in the image, not the direction of travel. No original training images
+are bundled.

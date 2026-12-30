@@ -1,0 +1,607 @@
+// Build for .NET Framework 4.8 with the ZIP digest of this release substituted by CI.
+// /test <new-directory> performs the same verified installation without GUI, links or launch.
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Flow26 本地客流分析与训练")]
+[assembly: AssemblyProduct("Flow26")]
+[assembly: AssemblyVersion("2.3.3.0")]
+
+internal sealed class InstallEngine
+{
+    private const string Root = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.3/";
+    private const string Archive = "Flow26-Windows-x64-v2.3.3.zip";
+    private const string Expected = "__ZIP_SHA256__";
+    private const string BridgeHash = "__BRIDGE_SHA256__";
+    private readonly string source = AppDomain.CurrentDomain.BaseDirectory;
+    private readonly byte[] buffer = new byte[512 * 1024];
+    private readonly Action<int, string> progress;
+    private readonly Func<bool> cancelled;
+    private int previous = -1;
+    private long lastUpdate;
+
+    public InstallEngine(Action<int, string> report, Func<bool> stop)
+    {
+        progress = report;
+        cancelled = stop;
+    }
+
+    private void Update(int percent, string message, bool force = false)
+    {
+        if (cancelled()) throw new OperationCanceledException("已取消安装。");
+        long now = DateTime.UtcNow.Ticks;
+        if (force || percent != previous || now - lastUpdate > TimeSpan.TicksPerSecond)
+        {
+            lastUpdate = now;
+            previous = percent;
+            progress(percent, message);
+        }
+    }
+
+    private static string Size(long n)
+    {
+        return (n / 1048576.0).ToString("N0") + " MB";
+    }
+
+    private void Transfer(Stream input, Stream output, long offset, long length, int begin, string status)
+    {
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+        {
+            output.Write(buffer, 0, read);
+            offset += read;
+            if (length > 0 && offset > length) throw new InvalidDataException("分卷大小不符。");
+            Update(begin + (length > 0 ? (int)(25.0 * offset / length) : 0), status + "  ·  " + Size(offset));
+        }
+        if (length > 0 && offset != length) throw new EndOfStreamException("分卷传输中断。");
+    }
+
+    private void Part(FileStream output, string suffix, int index)
+    {
+        string name = Archive + suffix;
+        int start = (index - 1) * 25;
+        string local = Path.Combine(source, name);
+        if (File.Exists(local))
+        {
+            using (FileStream file = File.OpenRead(local))
+                Transfer(file, output, 0, file.Length, start, "正在读取本地分卷 " + index + " / 2");
+            return;
+        }
+        long position = output.Position;
+        string status = "正在下载分卷 " + index + " / 2";
+        for (int attempt = 1; attempt <= 4; attempt++)
+        {
+            Update(start, status + (attempt > 1 ? "  ·  重试 " + (attempt - 1) : ""), true);
+            long offset = output.Position - position;
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(Root + name);
+            req.UserAgent = "Flow26-Setup/2.3.3";
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 45000;
+            if (offset > 0) req.AddRange(offset);
+            try
+            {
+                using (HttpWebResponse response = (HttpWebResponse)req.GetResponse())
+                {
+                    if (response.ResponseUri.Scheme != Uri.UriSchemeHttps)
+                        throw new InvalidDataException("下载地址必须使用 HTTPS。");
+                    if (response.StatusCode == HttpStatusCode.OK)
+                    {
+                        // Some mirrors ignore Range. Restart this volume only.
+                        output.SetLength(position);
+                        output.Position = position;
+                        offset = 0;
+                    }
+                    else if (response.StatusCode != HttpStatusCode.PartialContent ||
+                             !(response.Headers["Content-Range"] ?? "").StartsWith("bytes " + offset + "-",
+                                                                                  StringComparison.Ordinal))
+                        throw new InvalidDataException("分卷续传响应无效。");
+                    long total = response.ContentLength < 0 ? -1 : offset + response.ContentLength;
+                    using (Stream input = response.GetResponseStream())
+                        Transfer(input, output, offset, total, start, status);
+                }
+                return;
+            }
+            catch (Exception ex)
+            {
+                WebException web = ex as WebException;
+                if (web != null && web.Response != null) web.Response.Close();
+                if (attempt == 4 || (!(ex is IOException) && web == null)) throw;
+                Thread.Sleep(attempt * 1000);
+            }
+        }
+    }
+
+    private void Verify(FileStream file)
+    {
+        Update(50, "正在核对完整包 SHA-256", true);
+        using (SHA256 sha = SHA256.Create())
+        {
+            int count;
+            while ((count = file.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                sha.TransformBlock(buffer, 0, count, buffer, 0);
+                Update(50 + (int)(7.0 * file.Position / file.Length), "正在核对完整包 SHA-256");
+            }
+            sha.TransformFinalBlock(new byte[0], 0, 0);
+            string actual = BitConverter.ToString(sha.Hash).Replace("-", "");
+            if (!String.Equals(Expected, actual, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("安装包校验失败。请检查安装器旁的 ZIP 或分卷是否为同一版本。");
+            Update(57, "SHA-256 通过  ·  " + actual, true);
+        }
+        file.Position = 0;
+    }
+
+    private static string EntryPath(string name, string baseDir)
+    {
+        string path = name.Replace('\\', '/');
+        if (!path.StartsWith("Flow26/", StringComparison.Ordinal))
+            throw new InvalidDataException("压缩包根目录异常。");
+        string relative = path.Substring(7).TrimEnd('/');
+        if (relative.Length == 0) return null;
+        foreach (string element in relative.Split('/'))
+        {
+            if (element.Length == 0 || element == "." || element == ".." ||
+                element.EndsWith(".") || element.EndsWith(" ") || element.IndexOf(':') >= 0 ||
+                element.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new InvalidDataException("压缩包内含无效路径。");
+        }
+        string full = Path.GetFullPath(Path.Combine(baseDir, relative));
+        if (!full.StartsWith(baseDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("压缩包路径超出安装目录。");
+        return full;
+    }
+
+    private static bool IsLink(string path)
+    {
+        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    }
+
+    // Read only known, unmodified runtime binaries. Never recurse through the old
+    // installation, include its user projects, execute code from it, or hard-link.
+    private void CopyRuntime(string old, string stage, Stream manifest)
+    {
+        long total = 0, written = 0;
+        var entries = new List<string[]>();
+        var checkedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var reader = new StreamReader(manifest, Encoding.UTF8))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                string[] row = line.Split('\t');
+                if (row.Length != 3 || row[0].Length != 64) throw new InvalidDataException("运行库清单格式错误。");
+                total = checked(total + Int64.Parse(row[1], System.Globalization.CultureInfo.InvariantCulture));
+                entries.Add(row);
+            }
+        }
+        if (total <= 0 || IsLink(old)) throw new InvalidDataException("无法复用本地环境。");
+        checkedDirs.Add(old);
+        using (SHA256 sha = SHA256.Create())
+        {
+            foreach (string[] row in entries)
+            {
+                string input = EntryPath(row[2], old);
+                string output = EntryPath(row[2], stage);
+                string dir = Path.GetDirectoryName(input);
+                while (checkedDirs.Add(dir))
+                {
+                    if (IsLink(dir)) throw new InvalidDataException("旧目录包含链接。");
+                    dir = Path.GetDirectoryName(dir);
+                }
+                if (IsLink(input)) throw new InvalidDataException("旧文件为链接。");
+                Directory.CreateDirectory(Path.GetDirectoryName(output));
+                using (FileStream src = File.OpenRead(input))
+                using (FileStream dst = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    if (src.Length != Int64.Parse(row[1], System.Globalization.CultureInfo.InvariantCulture))
+                        throw new InvalidDataException("运行库大小不符。");
+                    sha.Initialize();
+                    int n;
+                    while ((n = src.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        sha.TransformBlock(buffer, 0, n, buffer, 0);
+                        dst.Write(buffer, 0, n);
+                        written += n;
+                        Update(1 + (int)(56.0 * written / total), "正在校验并复制旧版运行环境，原安装保留");
+                    }
+                    sha.TransformFinalBlock(new byte[0], 0, 0);
+                    if (!String.Equals(row[0], BitConverter.ToString(sha.Hash).Replace("-", ""),
+                                       StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("运行库 SHA-256 不符。");
+                }
+            }
+        }
+    }
+
+    private bool TryUpgrade(string parent, string stage)
+    {
+        string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow26");
+        string[] folders = {
+            Path.Combine(parent, "v2.3.2"), Path.Combine(standard, "v2.3.2"), Path.Combine(source, "v2.3.2"),
+            Path.Combine(parent, "v2.3.1"), Path.Combine(standard, "v2.3.1"), Path.Combine(source, "v2.3.1"),
+            Path.Combine(parent, "v2.3.0"), Path.Combine(standard, "v2.3.0"), Path.Combine(source, "v2.3.0"),
+            Path.Combine(parent, "v2.2.1"), Path.Combine(standard, "v2.2.1"), Path.Combine(source, "v2.2.1"),
+            Path.Combine(parent, "v2.2.0"), Path.Combine(standard, "v2.2.0"), Path.Combine(source, "v2.2.0"),
+            Path.Combine(parent, "v2.1.0"), Path.Combine(standard, "v2.1.0"), Path.Combine(source, "v2.1.0"),
+            source
+        };
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string folder in folders)
+        {
+            string old = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
+            if (!visited.Add(old) || !File.Exists(Path.Combine(old, "Flow26.exe"))) continue;
+            try
+            {
+                using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("Flow26.bridge"))
+                {
+                    if (payload == null) return false;
+                    using (SHA256 sha = SHA256.Create())
+                    {
+                        string hash = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "");
+                        if (!String.Equals(hash, BridgeHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("安装器内置文件损坏。");
+                    }
+                    payload.Position = 0;
+                    using (var zip = new ZipArchive(payload, ZipArchiveMode.Read, true, Encoding.UTF8))
+                    using (Stream manifest = zip.GetEntry("runtime.sha256").Open())
+                        CopyRuntime(old, stage, manifest);
+                    payload.Position = 0;
+                    Extract(payload, stage, true);
+                }
+                // This only identifies the source for diagnostics. CopyRuntime verifies
+                // every byte against the same embedded manifest for all supported versions.
+                string name = Path.GetFileName(old);
+                bool from232 = String.Equals(name, "v2.3.2", StringComparison.OrdinalIgnoreCase);
+                bool from231 = String.Equals(name, "v2.3.1", StringComparison.OrdinalIgnoreCase);
+                bool from230 = String.Equals(name, "v2.3.0", StringComparison.OrdinalIgnoreCase)
+                    || File.Exists(Path.Combine(old, "quick_ui.py"));
+                bool from221 = String.Equals(name, "v2.2.1", StringComparison.OrdinalIgnoreCase)
+                    || File.Exists(Path.Combine(old, "save_report.py"));
+                bool from220 = String.Equals(name, "v2.2.0", StringComparison.OrdinalIgnoreCase)
+                    || (!String.Equals(name, "v2.1.0", StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(Path.Combine(old, "orientation.py")));
+                Update(99, from232 ? "REUSED_V232  ·  已离线复用校验通过的 2.3.2 运行环境"
+                                   : from231 ? "REUSED_V231  ·  已离线复用校验通过的 2.3.1 运行环境"
+                                   : from230 ? "REUSED_V230  ·  已离线复用校验通过的 2.3.0 运行环境"
+                                   : from221 ? "REUSED_V221  ·  已离线复用校验通过的 2.2.1 运行环境"
+                                   : from220 ? "REUSED_V220  ·  已离线复用校验通过的 2.2.0 运行环境"
+                                   : "REUSED_V210  ·  已离线复用校验通过的 2.1.0 运行环境", true);
+                return true;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidDataException) { }
+            Update(0, "旧环境未通过校验，将尝试其他来源", true);
+            Directory.Delete(stage, true);
+            Directory.CreateDirectory(stage);
+        }
+        return false;
+    }
+
+    private void Extract(Stream file, string stage, bool bridge = false)
+    {
+        using (ZipArchive zip = new ZipArchive(file, ZipArchiveMode.Read, true, Encoding.UTF8))
+        {
+            long total = 0, written = 0;
+            foreach (ZipArchiveEntry entry in zip.Entries)
+                total = checked(total + entry.Length);
+            if (total <= 0) throw new InvalidDataException("压缩包为空。");
+            string drive = Path.GetPathRoot(stage);
+            if (drive.Length == 3 && drive[1] == ':' && new DriveInfo(drive).AvailableFreeSpace < total + 104857600L)
+                throw new IOException("安装空间不足。请另选安装位置，至少需要 " + Size(total + 104857600L) + "。");
+            Update(58, "正在安装应用、模型及训练环境", true);
+            foreach (ZipArchiveEntry entry in zip.Entries)
+            {
+                if (bridge && entry.FullName == "runtime.sha256") continue;
+                string path = EntryPath(entry.FullName, stage);
+                if (path == null) continue;
+                if (entry.Name.Length == 0)
+                {
+                    Directory.CreateDirectory(path);
+                    continue;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                using (Stream input = entry.Open())
+                using (FileStream dest = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    int n;
+                    while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        dest.Write(buffer, 0, n);
+                        written += n;
+                        Update(58 + (int)(40.0 * written / total), "正在安装应用、模型及训练环境");
+                    }
+                    if (dest.Length != entry.Length) throw new InvalidDataException("文件解压不完整。");
+                }
+            }
+        }
+        Update(99, "正在检查程序和模型", true);
+        string[] files = {
+            "Flow26.exe", "windows/Flow26.ico", "local_app.py", "storage.py", "python/pythonw.exe", "python/python.exe",
+            "models/orientation.onnx", "orientation.py",
+            "models/flow26n-person.onnx", "models/person-attributes.onnx", "models/yolo26n.pt",
+            "python/Lib/site-packages/torch/lib/torch_cpu.dll", "gpu/torch/lib/torch_cuda.dll"
+        };
+        foreach (string name in files)
+        {
+            FileInfo item = new FileInfo(Path.Combine(stage, name));
+            if (!item.Exists || item.Length <= 0) throw new InvalidDataException("缺少安装文件 " + name);
+        }
+    }
+
+    public void Install(string destination)
+    {
+        if (!Environment.Is64BitOperatingSystem)
+            throw new PlatformNotSupportedException("Flow26 需要 64 位 Windows。");
+        if (Expected.Length != 64) throw new InvalidOperationException("安装包校验信息未配置。");
+        destination = Path.GetFullPath(destination);
+        if (Directory.Exists(destination) || File.Exists(destination))
+            throw new IOException("目标位置已存在。请直接打开已安装的 Flow26，或另选位置。原文件未修改。");
+        string parent = Path.GetDirectoryName(destination);
+        Directory.CreateDirectory(parent);
+        string work = Path.Combine(parent, ".f26-" + Guid.NewGuid().ToString("N").Substring(0, 14));
+        if (Directory.Exists(work)) throw new IOException("无法创建独立安装目录。");
+        Directory.CreateDirectory(work);
+        try
+        {
+            string stage = Path.Combine(work, "app");
+            string local = Path.Combine(source, Archive);
+            Directory.CreateDirectory(stage);
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            bool havePackage = File.Exists(local) ||
+                (File.Exists(local + ".001") && File.Exists(local + ".002"));
+            if (havePackage || !TryUpgrade(parent, stage))
+            {
+                if (!File.Exists(local))
+                {
+                    local = Path.Combine(work, Archive);
+                    using (FileStream zip = new FileStream(local, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        Part(zip, ".001", 1);
+                        Part(zip, ".002", 2);
+                    }
+                }
+                using (FileStream zip = File.OpenRead(local))
+                {
+                    Verify(zip);
+                    Extract(zip, stage);
+                }
+            }
+            Update(99, "正在完成安装", true);
+            Directory.Move(stage, destination);
+        }
+        finally
+        {
+            // Only remove files from our private staging folder. Never touch supplied archives.
+            try { Directory.Delete(work, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+}
+
+internal sealed class Setup : Form
+{
+    private readonly BackgroundWorker worker = new BackgroundWorker();
+    private readonly Label status = new Label();
+    private readonly TextBox folder = new TextBox();
+    private readonly Button browse = new Button();
+    private readonly Button primary = new Button();
+    private readonly Button secondary = new Button();
+    private readonly ProgressBar progress = new ProgressBar();
+    private readonly CheckBox shortcut = new CheckBox();
+    private readonly Color teal = Color.FromArgb(13, 116, 96);
+    private string destination;
+    private bool done;
+
+    public Setup()
+    {
+        Text = "Flow26  ·  安装";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Font = new Font("Microsoft YaHei UI", 9.5f);
+        BackColor = Color.White;
+        ForeColor = Color.FromArgb(22, 47, 62);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(566, 362);
+        Label title = new Label();
+        title.Font = new Font(Font.FontFamily, 21, FontStyle.Bold);
+        title.Text = "Flow26";
+        title.ForeColor = teal;
+        Add(title, 24, 18, 285, 49);
+        Label version = new Label();
+        version.Text = "v2.3.3     /     Windows  x64";
+        version.TextAlign = ContentAlignment.MiddleRight;
+        Add(version, 293, 24, 247, 31);
+        Label intro = new Label();
+        intro.Text = "本地客流分析与训练    ·    包含 CPU 与 NVIDIA 训练环境\r\n建议预留 15 GB。自动复用旧版环境，缺少时联网下载。";
+        Add(intro, 26, 73, 516, 53);
+        Label caption = new Label();
+        caption.Text = "安装位置    ·    训练数据及报表存放在此目录下的 Flow26Data";
+        Add(caption, 26, 134, 502, 24);
+        folder.ReadOnly = true;
+        folder.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                   "Flow26", "v2.3.3");
+        Add(folder, 28, 160, 420, 29);
+        browse.Text = "更改";
+        Add(browse, 456, 158, 82, 29);
+        browse.Click += delegate {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "选择保存 Flow26 的上级文件夹";
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    folder.Text = Path.Combine(dialog.SelectedPath, "Flow26", "v2.3.3");
+            }
+        };
+        shortcut.Checked = true;
+        shortcut.Text = "创建桌面快捷方式";
+        Add(shortcut, 28, 192, 400, 25);
+        Add(progress, 28, 228, 509, 8);
+        status.Text = "仅安装至当前用户，不修改系统 Python 或显卡驱动。";
+        status.ForeColor = Color.FromArgb(70, 100, 115);
+        status.AutoEllipsis = true;
+        Add(status, 26, 244, 510, 40);
+        primary.Text = "一键安装";
+        primary.ForeColor = Color.White;
+        primary.BackColor = teal;
+        primary.FlatStyle = FlatStyle.Flat;
+        Add(primary, 397, 298, 140, 40);
+        secondary.Text = "退出";
+        Add(secondary, 288, 298, 98, 40);
+        primary.Click += Start;
+        secondary.Click += delegate { Close(); };
+        FormClosing += delegate(object sender, FormClosingEventArgs e) {
+            if (worker.IsBusy)
+            {
+                e.Cancel = true;
+                worker.CancelAsync();
+                secondary.Enabled = false;
+                status.Text = "正在安全停止，请稍候…";
+            }
+        };
+        worker.WorkerReportsProgress = true;
+        worker.WorkerSupportsCancellation = true;
+        worker.DoWork += delegate {
+            new InstallEngine((p, msg) => worker.ReportProgress(p, msg),
+                              () => worker.CancellationPending).Install(destination);
+        };
+        worker.ProgressChanged += delegate(object sender, ProgressChangedEventArgs e) {
+            progress.Value = e.ProgressPercentage;
+            if (!worker.CancellationPending) status.Text = (string)e.UserState;
+        };
+        worker.RunWorkerCompleted += Finish;
+        AcceptButton = primary;
+    }
+
+    private void Add(Control child, int x, int y, int width, int height)
+    {
+        child.SetBounds(x, y, width, height);
+        Controls.Add(child);
+    }
+
+    private void Start(object sender, EventArgs e)
+    {
+        if (done)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(Path.Combine(destination, "Flow26.exe")) {
+                    WorkingDirectory = destination, UseShellExecute = false
+                });
+                Close();
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "无法启动"); }
+            return;
+        }
+        destination = folder.Text;
+        browse.Enabled = primary.Enabled = shortcut.Enabled = false;
+        secondary.Text = "取消";
+        status.Text = "正在准备安装…";
+        worker.RunWorkerAsync();
+    }
+
+    private void Finish(object sender, RunWorkerCompletedEventArgs e)
+    {
+        primary.Enabled = secondary.Enabled = true;
+        secondary.Text = "退出";
+        if (e.Error != null)
+        {
+            progress.Value = 0;
+            browse.Enabled = shortcut.Enabled = true;
+            status.Text = e.Error.Message;
+            if (!(e.Error is OperationCanceledException))
+                MessageBox.Show(this, e.Error.Message, "安装未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        progress.Value = 100;
+        done = true;
+        primary.Text = "打开 Flow26";
+        status.Text = "安装完成，可直接打开 Flow26。";
+        if (shortcut.Checked)
+        {
+            try { CreateLink(); }
+            catch (Exception) { status.Text = "安装完成，桌面快捷方式未创建。可从安装位置直接打开 Flow26.exe。"; }
+        }
+    }
+
+    private void CreateLink()
+    {
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (!Directory.Exists(desktop)) throw new DirectoryNotFoundException();
+        string temp = Path.Combine(desktop, ".Flow26-" + Guid.NewGuid().ToString("N") + ".lnk");
+        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+        object link = null;
+        try
+        {
+            link = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod,
+                                               null, shell, new object[] { temp });
+            link.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, link,
+                                        new object[] { Path.Combine(destination, "Flow26.exe") });
+            link.GetType().InvokeMember("IconLocation", BindingFlags.SetProperty, null, link,
+                                        new object[] { Path.Combine(destination, "Flow26.exe") + ",0" });
+            link.GetType().InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link,
+                                        new object[] { destination });
+            link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
+            string name = Path.Combine(desktop, "Flow26.lnk");
+            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v2.3.3.lnk");
+            File.Move(temp, name);
+        }
+        finally
+        {
+            if (link != null) Marshal.FinalReleaseComObject(link);
+            Marshal.FinalReleaseComObject(shell);
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+}
+
+internal static class Program
+{
+    private static int Test(string target)
+    {
+        try
+        {
+            string path = Path.GetFullPath(target);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string log = path + ".log";
+            if (File.Exists(log)) log += "." + Guid.NewGuid().ToString("N");
+            using (StreamWriter writer = new StreamWriter(new FileStream(log, FileMode.CreateNew, FileAccess.Write),
+                                                           Encoding.UTF8))
+            {
+                writer.AutoFlush = true;
+                try
+                {
+                    new InstallEngine((p, msg) => writer.WriteLine("{0}% {1}", p, msg), () => false).Install(path);
+                    writer.WriteLine("100% OK " + path);
+                    return 0;
+                }
+                catch (Exception ex) { writer.WriteLine(ex.ToString()); return 1; }
+            }
+        }
+        catch (Exception) { return 2; }
+    }
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Length == 2 && args[0] == "/test") return Test(args[1]);
+        if (args.Length != 0) return 2;
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new Setup());
+        return 0;
+    }
+}

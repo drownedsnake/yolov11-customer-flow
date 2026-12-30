@@ -1,0 +1,14 @@
+Flow26 appearance model
+Intel Open Model Zoo, person-attributes-recognition-crossroad-0230
+https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/intel/person-attributes-recognition-crossroad-0230
+License: Apache License, Version 2.0 (Intel-OMZ-Apache-2.0.txt).
+Modified by Flow26: transformed FP32 IR to ONNX, retained the binary
+appearance channel, added dynamic batches and an output for feature
+extraction. Local updates train the final classifier on reviewed crops.
+
+YOLO26n models and Ultralytics
+https://github.com/ultralytics/ultralytics
+License: AGPL-3.0 (models/AGPL-3.0.txt in the Windows package).
+The person-only model is derived from the official detection model.
+See prepare_model.py and training_worker.py for the transformations.
+Source for this release: https://github.com/drownedsnake/yolov11-customer-flow/tree/flow26-v2.2.0

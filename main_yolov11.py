@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from time import perf_counter
 import cv2
 import torch
+from crossing import CrossingCounter
 
 
 @dataclass
@@ -14,11 +15,6 @@ class CountResult:
     processing_seconds: float
 
 
-def side_of_line(line, x, y):
-    x1, y1, x2, y2 = line
-    return (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
-
-
 class Passenger:
     def __init__(self, line, model, deepsort, confidence=0.25, skip_frames=3, display=False):
         self.line = line
@@ -28,19 +24,17 @@ class Passenger:
         self.skip_frames = max(1, skip_frames)
         self.show_window = display
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.previous_side = {}
-        self.counted_crossings = set()
-        self.forward = 0
-        self.reverse = 0
+        self.counter = CrossingCounter(line, confirm_frames=2)
+        self.reset_counts()
 
     def reset_counts(self):
-        self.previous_side.clear()
-        self.counted_crossings.clear()
-        self.forward = 0
-        self.reverse = 0
+        self.counter.reset()
+        self.frame_index = 0
+        self.forward = self.reverse = 0
 
     def update_tracker(self, detections, frame):
         if not detections:
+            self.deepsort.increment_ages()
             return []
         boxes = torch.tensor([[((x1+x2)/2), ((y1+y2)/2), x2-x1, y2-y1] for x1,y1,x2,y2,_,_ in detections])
         confs = torch.tensor([score for *_, score in detections])
@@ -48,23 +42,12 @@ class Passenger:
         return self.deepsort.update(boxes, confs, classes, frame)
 
     def count_crossing(self, track_id, x1, y1, x2, y2):
-        current = side_of_line(self.line, (x1+x2)/2, (y1+y2)/2)
-        previous = self.previous_side.get(track_id)
-        self.previous_side[track_id] = current
-        if previous is None or previous == 0 or current == 0 or previous * current > 0:
-            return
-        direction = "forward" if previous < 0 < current else "reverse"
-        event = (track_id, direction)
-        if event in self.counted_crossings:
-            return
-        self.counted_crossings.add(event)
-        if direction == "forward":
-            self.forward += 1
-        else:
-            self.reverse += 1
+        self.counter.update(track_id, (x1+x2)/2, (y1+y2)/2, self.frame_index)
+        self.forward, self.reverse = self.counter.forward, self.counter.reverse
 
     def process_frame(self, frame):
-        results = self.model.predict(frame, verbose=False, device=self.device)
+        self.frame_index += 1
+        results = self.model.predict(frame, verbose=False, device=self.device, conf=self.confidence, classes=[0])
         detections = []
         for result in results:
             for x1, y1, x2, y2, score, class_id in result.boxes.data.tolist():
@@ -103,5 +86,7 @@ class Passenger:
             cap.release()
             if self.show_window:
                 cv2.destroyAllWindows()
+        if not processed:
+            raise ValueError(f"No decodable frames: {path}")
         elapsed = perf_counter() - started
         return CountResult(str(path), self.forward, self.reverse, processed, total_frames / fps if fps else 0, elapsed)

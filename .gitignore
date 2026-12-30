@@ -32,3 +32,29 @@ LOGS/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local recordings and model downloads
+*.m4v
+models/
+ground_truth.csv
+
+# Local training data and optional accelerator
+samples/
+training/
+dataset/
+gpu/
+.gpu-*/
+*.cache
+
+# Portable builds
+dist/
+
+# Local appearance training and installer work files
+attribute_runs/
+attribute_photos/
+uploads/
+Generated.cs
+Flow26-Windows-x64.zip*
+
+# Installation-local workbench data (including personal samples)
+/Flow26Data/
