@@ -7,7 +7,7 @@ import time
 
 from pack_release import digest
 
-TAG = "flow26-v2.0.0"
+TAG = "flow26-v2.1.0"
 
 
 def api(route, *args):
@@ -26,7 +26,7 @@ def main():
     if any(r["tag_name"] == TAG and not r["draft"] for r in api(base)):
         raise RuntimeError("This version is already public")
     ref = ["-f", f"tag_name={TAG}", "-f", f"target_commitish={sha}"]
-    release = api(base, "-X", "POST", *ref, "-f", "name=Flow26 2.0 · 客流统计与本地训练",
+    release = api(base, "-X", "POST", *ref, "-f", "name=Flow26 2.1 · 客流统计与本地训练",
                   "-F", "body=@windows/RELEASE.md", "-F", "draft=true")
     rid = release["id"]
     assert release["draft"]

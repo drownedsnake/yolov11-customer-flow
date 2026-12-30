@@ -46,7 +46,7 @@ def pack():
         print("setup_hash=" + digest(setup), file=outputs)
     archive.unlink()
     # Only remove the CI-generated staging tree after both parts exist.
-    if os.getenv("GITHUB_ACTIONS") == "true":
+    if os.getenv("GITHUB_ACTIONS") == "true" and Path("dist/Flow26").is_dir():
         shutil.rmtree("dist/Flow26")
 
 

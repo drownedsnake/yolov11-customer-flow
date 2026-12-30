@@ -11,4 +11,4 @@ https://github.com/ultralytics/ultralytics
 License: AGPL-3.0 (models/AGPL-3.0.txt in the Windows package).
 The person-only model is derived from the official detection model.
 See prepare_model.py and training_worker.py for the transformations.
-Source for this release: https://github.com/drownedsnake/yolov11-customer-flow/tree/flow26-v2.0.0
+Source for this release: https://github.com/drownedsnake/yolov11-customer-flow/tree/flow26-v2.1.0

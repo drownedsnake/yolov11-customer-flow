@@ -28,11 +28,8 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Build both training runtimes and prepare all three models
-        run: python windows/build_portable.py
-      - name: Package Windows payload
-        working-directory: dist
-        run: 7z.exe a -tzip -mx=3 -mmt=2 -bso0 "..\Flow26-Windows-x64.zip" Flow26
+      - name: Reuse verified Windows runtimes and models and refresh desktop sources
+        run: python -u windows/refresh_portable.py
       - name: Compile installer and generate verified volumes
         id: setup
         run: python windows/pack_release.py
@@ -48,7 +45,7 @@ jobs:
           .\python\python.exe -s -B windows\smoke_v2.py
       - name: Publish complete verified assets to GitHub Releases
         id: release
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Release Flow26 2.0 for Windows' && github.repository == 'drownedsnake/yolov11-customer-flow'
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Release Flow26 2.1 for Windows' && github.repository == 'drownedsnake/yolov11-customer-flow'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -u windows/publish_release.py
@@ -62,7 +59,7 @@ jobs:
         env:
           EXPECTED_HASH: ${{ needs.package.outputs.setup_hash }}
         run: |
-          curl.exe -fsSL --retry 5 --retry-all-errors "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/Flow26-Setup.exe" -o Flow26-Setup.exe
+          curl.exe -fsSL --retry 5 --retry-all-errors "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.1.0/Flow26-Setup.exe" -o Flow26-Setup.exe
           if ($LASTEXITCODE -or !(Test-Path Flow26-Setup.exe)) { throw 'Download failed' }
           if ((Get-FileHash .\Flow26-Setup.exe -Algorithm SHA256).Hash -ne $env:EXPECTED_HASH) { throw 'Setup hash mismatch' }
           $dest = Join-Path $env:RUNNER_TEMP 'Flow26'

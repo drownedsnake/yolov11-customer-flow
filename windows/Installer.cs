@@ -16,11 +16,11 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Flow26 本地客流分析与训练")]
 [assembly: AssemblyProduct("Flow26")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
 
 internal sealed class InstallEngine
 {
-    private const string Root = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/";
+    private const string Root = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.1.0/";
     private const string Archive = "Flow26-Windows-x64.zip";
     private const string Expected = "__ZIP_SHA256__";
     private readonly string source = AppDomain.CurrentDomain.BaseDirectory;
@@ -84,7 +84,7 @@ internal sealed class InstallEngine
             Update(start, status + (attempt > 1 ? "  ·  重试 " + (attempt - 1) : ""), true);
             long offset = output.Position - position;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(Root + name);
-            req.UserAgent = "Flow26-Setup/2.0";
+            req.UserAgent = "Flow26-Setup/2.1";
             req.Timeout = 30000;
             req.ReadWriteTimeout = 45000;
             if (offset > 0) req.AddRange(offset);
@@ -286,7 +286,7 @@ internal sealed class Setup : Form
         title.ForeColor = teal;
         Add(title, 24, 18, 285, 49);
         Label version = new Label();
-        version.Text = "v2.0.0     /     Windows  x64";
+        version.Text = "v2.1.0     /     Windows  x64";
         version.TextAlign = ContentAlignment.MiddleRight;
         Add(version, 293, 24, 247, 31);
         Label intro = new Label();
@@ -297,7 +297,7 @@ internal sealed class Setup : Form
         Add(caption, 26, 134, 502, 24);
         folder.ReadOnly = true;
         folder.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                   "Flow26", "v2.0.0");
+                                   "Flow26", "v2.1.0");
         Add(folder, 28, 160, 420, 29);
         browse.Text = "更改";
         Add(browse, 456, 158, 82, 29);
@@ -306,7 +306,7 @@ internal sealed class Setup : Form
             {
                 dialog.Description = "选择保存 Flow26 的上级文件夹";
                 if (dialog.ShowDialog(this) == DialogResult.OK)
-                    folder.Text = Path.Combine(dialog.SelectedPath, "Flow26", "v2.0.0");
+                    folder.Text = Path.Combine(dialog.SelectedPath, "Flow26", "v2.1.0");
             }
         };
         shortcut.Checked = true;
@@ -417,7 +417,7 @@ internal sealed class Setup : Form
                                         new object[] { destination });
             link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
             string name = Path.Combine(desktop, "Flow26.lnk");
-            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v2.0.0.lnk");
+            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v2.1.0.lnk");
             File.Move(temp, name);
         }
         finally

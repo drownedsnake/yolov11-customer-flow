@@ -42,35 +42,89 @@ def make_clips(folder):
 
 
 def exercise_windows(tmp, paths, project):
+    import time
     import tkinter as tk
     from tkinter import messagebox
     from unittest.mock import patch
 
     import local_app
     from attributes_ui import open_attributes
+    from openpyxl import load_workbook
     from training_ui import Training
 
     root = tk.Tk()
     errors = []
-    root.report_callback_exception = lambda kind, value, tb: errors.append(str(value))
+    report = tmp / "checkbox.xlsx"
+    root.report_callback_exception = lambda kind, value, tb: errors.append(f"{kind.__name__}: {value}")
+
+    def unexpected_dialog(title, message, **kwargs):
+        raise AssertionError(f"{title}: {message} (inputs={paths!r}, output={report})")
+
+    def diagnostic():
+        rows = [(app.table.set(i, "clip"), app.table.set(i, "state")) for i in app.table.get_children()]
+        return (f"inputs={paths!r}, output={report}, checked={app.checked}, "
+                f"run_videos={getattr(app, 'run_videos', None)!r}, rows={rows!r}, "
+                f"button={app.action.state()}, status={app.status.cget('text')!r}, errors={errors!r}")
+
     try:
         with patch.object(local_app, "ACTIVE_MODEL", tmp / "active-test.json"), patch.object(
-                messagebox, "showerror", side_effect=AssertionError("Unexpected application error dialog")):
+                messagebox, "showerror", side_effect=unexpected_dialog), patch.object(
+                messagebox, "showwarning", side_effect=unexpected_dialog):
             app = local_app.App(root)
             root.update()
             app.load_videos(paths, paths[0].parent)
             root.update()
-            assert app.videos == paths and app.first.size == (192, 192)
+            assert app.videos == paths and app.first.size == (192, 192), diagnostic()
+            table_left = app.table.winfo_rootx()
+            canvas_right = app.canvas.winfo_rootx() + app.canvas.winfo_width()
+            assert app.table.winfo_viewable() and table_left >= canvas_right, (
+                f"Expected list right of preview, {table_left=} {canvas_right=}. {diagnostic()}")
+            assert app.checked == {0, 1} and not app.action.instate(["disabled"]), diagnostic()
+            app.mark_all("none")
+            assert not app.checked and app.action.instate(["disabled"]), diagnostic()
+            app.mark_all("all")
+            assert app.checked == {0, 1} and not app.action.instate(["disabled"]), diagnostic()
             app.table.selection_set("1")
             app.select_row()
             root.update()
-            assert app.video == paths[1] and app.first.size == (320, 240)
+            assert app.video == paths[1] and app.first.size == (320, 240), diagnostic()
             app.custom.set(True)
             app.scope()
             app.points = [(10, 170), (150, 120), (300, 170)]
             app.region = [(0, 0), (319, 0), (319, 239), (0, 239)]
             app.save_gate()
-            assert app.overrides[str(paths[1])] == app.current_gate()
+            assert app.overrides[str(paths[1])] == app.current_gate(), diagnostic()
+
+            # Preview selection must not decide which clips are processed.
+            app.toggle_row(1)
+            first_only = app.settings()
+            assert app.checked == {0} and first_only["videos"] == paths[:1], diagnostic()
+            assert not first_only["overrides"], diagnostic()
+            app.mark_all("invert")
+            options = app.settings()
+            assert app.checked == {1} and options["videos"] == paths[1:], diagnostic()
+            assert options["overrides"] == {str(paths[1]): app.current_gate()}, diagnostic()
+            app.launch(options, report)
+            deadline = time.monotonic() + 180
+            while app.running:
+                root.update()
+                if errors or time.monotonic() >= deadline:
+                    app.stop.set()
+                    raise AssertionError(f"GUI job failed or timed out. {diagnostic()}")
+                time.sleep(.02)
+            assert app.run_videos == paths[1:] and not errors, diagnostic()
+            assert [r["video"] for r in app.results] == [paths[1].name], diagnostic()
+            skipped = app.table.set("0", "state")
+            assert "跳过" in skipped or "未选" in skipped, diagnostic()
+            assert "完成" in app.table.set("1", "state"), diagnostic()
+            assert report.is_file() and report.stat().st_size, diagnostic()
+            book = load_workbook(report, read_only=True, data_only=True)
+            try:
+                names = [row[0] for row in list(book["视频明细"].values)[2:]]
+                assert names == [paths[1].name], f"Excel rows={names!r}. {diagnostic()}"
+            finally:
+                book.close()
+            print(f"Checked clip only: {diagnostic()}", flush=True)
             window = tk.Toplevel(root)
             Training(window, lambda p: None, None)
             root.update()
