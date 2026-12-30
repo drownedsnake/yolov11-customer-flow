@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
-from local_app import CREDIT, FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit
+from local_app import CREDIT, FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit, question_button
 from video_dataset import extract_videos, list_samples, save_labels
 
 AUTO_DEVICE = "行人检测训练 · 优先 NVIDIA，自动切换 CPU"
@@ -104,6 +104,7 @@ class Training:
             self.button(header, "合入往期项目", self.merge_history).pack(side="right")
         else:
             self.button(header, "新建 / 打开项目", self.choose_project).pack(side="right")
+        self.question = question_button(header)
         self.path = tk.StringVar(value="选择独立文件夹，保存样本、标注和模型")
         ttk.Entry(header, textvariable=self.path, state="readonly").pack(side="left", fill="x", expand=True, padx=16)
         self.settings(window)

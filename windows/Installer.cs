@@ -17,12 +17,12 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Flow26 本地客流分析与训练")]
 [assembly: AssemblyProduct("Flow26")]
-[assembly: AssemblyVersion("2.3.1.0")]
+[assembly: AssemblyVersion("2.3.2.0")]
 
 internal sealed class InstallEngine
 {
-    private const string Root = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.1/";
-    private const string Archive = "Flow26-Windows-x64-v2.3.1.zip";
+    private const string Root = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/";
+    private const string Archive = "Flow26-Windows-x64-v2.3.2.zip";
     private const string Expected = "__ZIP_SHA256__";
     private const string BridgeHash = "__BRIDGE_SHA256__";
     private readonly string source = AppDomain.CurrentDomain.BaseDirectory;
@@ -86,7 +86,7 @@ internal sealed class InstallEngine
             Update(start, status + (attempt > 1 ? "  ·  重试 " + (attempt - 1) : ""), true);
             long offset = output.Position - position;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(Root + name);
-            req.UserAgent = "Flow26-Setup/2.3.1";
+            req.UserAgent = "Flow26-Setup/2.3.2";
             req.Timeout = 30000;
             req.ReadWriteTimeout = 45000;
             if (offset > 0) req.AddRange(offset);
@@ -229,6 +229,7 @@ internal sealed class InstallEngine
     {
         string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow26");
         string[] folders = {
+            Path.Combine(parent, "v2.3.1"), Path.Combine(standard, "v2.3.1"), Path.Combine(source, "v2.3.1"),
             Path.Combine(parent, "v2.3.0"), Path.Combine(standard, "v2.3.0"), Path.Combine(source, "v2.3.0"),
             Path.Combine(parent, "v2.2.1"), Path.Combine(standard, "v2.2.1"), Path.Combine(source, "v2.2.1"),
             Path.Combine(parent, "v2.2.0"), Path.Combine(standard, "v2.2.0"), Path.Combine(source, "v2.2.0"),
@@ -261,6 +262,7 @@ internal sealed class InstallEngine
                 // This only identifies the source for diagnostics. CopyRuntime verifies
                 // every byte against the same embedded manifest for all supported versions.
                 string name = Path.GetFileName(old);
+                bool from231 = String.Equals(name, "v2.3.1", StringComparison.OrdinalIgnoreCase);
                 bool from230 = String.Equals(name, "v2.3.0", StringComparison.OrdinalIgnoreCase)
                     || File.Exists(Path.Combine(old, "quick_ui.py"));
                 bool from221 = String.Equals(name, "v2.2.1", StringComparison.OrdinalIgnoreCase)
@@ -268,7 +270,8 @@ internal sealed class InstallEngine
                 bool from220 = String.Equals(name, "v2.2.0", StringComparison.OrdinalIgnoreCase)
                     || (!String.Equals(name, "v2.1.0", StringComparison.OrdinalIgnoreCase)
                         && File.Exists(Path.Combine(old, "orientation.py")));
-                Update(99, from230 ? "REUSED_V230  ·  已离线复用校验通过的 2.3.0 运行环境"
+                Update(99, from231 ? "REUSED_V231  ·  已离线复用校验通过的 2.3.1 运行环境"
+                                   : from230 ? "REUSED_V230  ·  已离线复用校验通过的 2.3.0 运行环境"
                                    : from221 ? "REUSED_V221  ·  已离线复用校验通过的 2.2.1 运行环境"
                                    : from220 ? "REUSED_V220  ·  已离线复用校验通过的 2.2.0 运行环境"
                                    : "REUSED_V210  ·  已离线复用校验通过的 2.1.0 运行环境", true);
@@ -323,7 +326,7 @@ internal sealed class InstallEngine
         }
         Update(99, "正在检查程序和模型", true);
         string[] files = {
-            "Flow26.exe", "local_app.py", "python/pythonw.exe", "python/python.exe",
+            "Flow26.exe", "windows/Flow26.ico", "local_app.py", "python/pythonw.exe", "python/python.exe",
             "models/orientation.onnx", "orientation.py",
             "models/flow26n-person.onnx", "models/person-attributes.onnx", "models/yolo26n.pt",
             "python/Lib/site-packages/torch/lib/torch_cpu.dll", "gpu/torch/lib/torch_cuda.dll"
@@ -403,6 +406,7 @@ internal sealed class Setup : Form
     public Setup()
     {
         Text = "Flow26  ·  安装";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Microsoft YaHei UI", 9.5f);
         BackColor = Color.White;
         ForeColor = Color.FromArgb(22, 47, 62);
@@ -416,7 +420,7 @@ internal sealed class Setup : Form
         title.ForeColor = teal;
         Add(title, 24, 18, 285, 49);
         Label version = new Label();
-        version.Text = "v2.3.1     /     Windows  x64";
+        version.Text = "v2.3.2     /     Windows  x64";
         version.TextAlign = ContentAlignment.MiddleRight;
         Add(version, 293, 24, 247, 31);
         Label intro = new Label();
@@ -427,7 +431,7 @@ internal sealed class Setup : Form
         Add(caption, 26, 134, 502, 24);
         folder.ReadOnly = true;
         folder.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                   "Flow26", "v2.3.1");
+                                   "Flow26", "v2.3.2");
         Add(folder, 28, 160, 420, 29);
         browse.Text = "更改";
         Add(browse, 456, 158, 82, 29);
@@ -436,7 +440,7 @@ internal sealed class Setup : Form
             {
                 dialog.Description = "选择保存 Flow26 的上级文件夹";
                 if (dialog.ShowDialog(this) == DialogResult.OK)
-                    folder.Text = Path.Combine(dialog.SelectedPath, "Flow26", "v2.3.1");
+                    folder.Text = Path.Combine(dialog.SelectedPath, "Flow26", "v2.3.2");
             }
         };
         shortcut.Checked = true;
@@ -543,11 +547,13 @@ internal sealed class Setup : Form
                                                null, shell, new object[] { temp });
             link.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, link,
                                         new object[] { Path.Combine(destination, "Flow26.exe") });
+            link.GetType().InvokeMember("IconLocation", BindingFlags.SetProperty, null, link,
+                                        new object[] { Path.Combine(destination, "Flow26.exe") + ",0" });
             link.GetType().InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link,
                                         new object[] { destination });
             link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
             string name = Path.Combine(desktop, "Flow26.lnk");
-            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v2.3.1.lnk");
+            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v2.3.2.lnk");
             File.Move(temp, name);
         }
         finally

@@ -1,4 +1,4 @@
-"""Refresh only tracked application files in the verified 2.2.1 Windows runtime."""
+"""Refresh tracked files and the launcher icon in the verified 2.2.1 runtime."""
 import hashlib
 from io import BytesIO
 from pathlib import Path
@@ -6,6 +6,11 @@ import shutil
 import subprocess
 import tempfile
 from zipfile import ZipFile
+
+if __package__:
+    from .flow_icon import embed_launcher
+else:
+    from flow_icon import embed_launcher
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = ROOT / "Flow26-Windows-x64.zip"
@@ -90,6 +95,12 @@ def refresh(work):
         for folder in RUNTIME:
             if not any(path.startswith(folder) for path in original):
                 raise ValueError("Missing runtime: " + folder)
+        # Only the staging copy of our launcher is edited. Every other runtime
+        # binary must retain the verified archive's original size and CRC.
+        launcher = work / "Flow26.exe"
+        launcher.write_bytes(archive.read("Flow26/Flow26.exe"))
+        embed_launcher(launcher, files["Flow26/windows/Flow26.ico"])
+        files["Flow26/Flow26.exe"] = launcher.read_bytes()
     for name, data in files.items():
         path = work / name
         path.parent.mkdir(exist_ok=True, parents=True)
@@ -108,7 +119,7 @@ def refresh(work):
         for name, data in files.items():
             if archive.read(name) != data:
                 raise ValueError("Source verification failed: " + name)
-    print("Verified", len(files), "Git files and", len(after), "total files.", flush=True)
+    print("Verified", len(files)-1, "Git files, launcher and", len(after), "total files.", flush=True)
     zip_path.rename(ARCHIVE)
 
 

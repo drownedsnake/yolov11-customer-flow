@@ -1,6 +1,10 @@
-## Flow26 2.3.1 · Windows 10 / 11 x64
+## Flow26 2.3.2 · Windows 10 / 11 x64
 
-**[下载图形安装程序 Flow26-Setup.exe](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.1/Flow26-Setup.exe)**
+**[下载图形安装程序 Flow26-Setup.exe](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/Flow26-Setup.exe)**
+
+**使用问题或其他疑问**　[去 GitHub 提问](https://github.com/drownedsnake/yolov11-customer-flow/issues/new?labels=question)　·　[查看已有问题](https://github.com/drownedsnake/yolov11-customer-flow/issues?q=label%3Aquestion)
+
+安装器、桌面程序和窗口使用 DrownedSnake 的 DS 蛇形图标。点击工作台底部或训练窗口的“GitHub 提问”打开公开问题页。请勿公开上传顾客录像、照片或个人信息。
 
 **新增方向分组和一键训练。** 选择文件夹后，右侧待测列表默认全选。点“开始统计”即可分析整批录像。要用这些录像改进模型，勾选需要的片段后点“一键训练”。
 
@@ -29,18 +33,18 @@
 3. 点“保存 Excel”后，整批结果写入一个工作簿，包含汇总、视频和逐条明细。失败项不计入总数，原因列在“异常记录”。取消或保存失败后，本轮结果仍在当前窗口，点“保存报表”可再次保存，无需重跑。
 4. 要先检查结果，可取消弹窗，点“复核与修正”回看、改分类、补录或剔除。另存时会打开同一保存窗口，请使用新文件名保留原表。关闭程序或开始下一批统计前，请先保存当前结果。
 
-### 从 2.1.0、2.2.0、2.2.1 或 2.3.0 升级
+### 从 2.1.0、2.2.0、2.2.1、2.3.0 或 2.3.1 升级
 
-双击 `Flow26-Setup.exe`，选“一键安装”。安装器尝试复用校验通过的旧版运行库，在新目录安装 2.3.1。旧版装在自定义位置时，可将新安装器放到原 `Flow26.exe` 旁运行。旧目录和训练项目保留，不自动迁移个人数据和模型设置。首次安装或无法复用时，程序会获取完整包。建议预留 15 GB 可用空间。
+双击 `Flow26-Setup.exe`，选“一键安装”。安装器尝试复用校验通过的旧版运行库，在新目录安装 2.3.2。旧版装在自定义位置时，可将新安装器放到原 `Flow26.exe` 旁运行。旧目录和训练项目保留，不自动迁移个人数据和模型设置。首次安装或无法复用时，程序会获取完整包。建议预留 15 GB 可用空间。
 
-安装后打开 2.3.1 的桌面快捷方式。“视频训练”可打开原项目。“模型与机位 → 选择 ONNX”可重新选择 `best.onnx`，“男女模型”可打开原项目并启用所需版本。
+安装后打开 2.3.2 的桌面快捷方式。“视频训练”可打开原项目。“模型与机位 → 选择 ONNX”可重新选择 `best.onnx`，“男女模型”可打开原项目并启用所需版本。
 
 ### 离线全量安装
 
 把下面两卷和同版安装器放在一起，原名保留，直接运行安装器。无需手动合并。GitHub 自动生成的 Source code 仅供开发。
 
-- [离线完整包第 1 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.1/Flow26-Windows-x64-v2.3.1.zip.001)
-- [离线完整包第 2 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.1/Flow26-Windows-x64-v2.3.1.zip.002)
-- [SHA-256 校验表](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.1/SHA256SUMS.txt)
+- [离线完整包第 1 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/Flow26-Windows-x64-v2.3.2.zip.001)
+- [离线完整包第 2 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/Flow26-Windows-x64-v2.3.2.zip.002)
+- [SHA-256 校验表](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/SHA256SUMS.txt)
 
 内置 Python、YOLO26n、Intel 行人分类、PP-Human 朝向模型及 PyTorch CPU 和 CUDA 12.8 训练环境。训练时自动试算 NVIDIA 卡，需要本机已有兼容的显卡驱动，无可用显卡则使用 CPU。日常计数和属性推理使用 CPU。安装器未进行商业代码签名。

@@ -7,6 +7,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from .flow_icon import embed_launcher
+else:
+    from flow_icon import embed_launcher
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "dist" / "Flow26"
 PY = APP / "python"
@@ -47,6 +52,7 @@ def build():
     run(sys.executable, "-m", "ziglang", "cc", "-target", "x86_64-windows-gnu",
         "-Os", "-s", "-municode", "-Wl,--subsystem,windows", ROOT / "windows/launcher.c",
         "-o", APP / "Flow26.exe")
+    embed_launcher(APP / "Flow26.exe", (APP / "windows/Flow26.ico").read_bytes())
     run(sys.executable, APP / "setup_gpu.py", cwd=APP)
     for folder in (SITE, APP / "gpu"):
         shutil.rmtree(folder / "torch" / "include", ignore_errors=True)

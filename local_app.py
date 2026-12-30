@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from queue import Empty, Queue
@@ -19,6 +20,8 @@ from ort_local import ort
 
 
 CREDIT = "copy@drownedsnake"
+ICON = Path(__file__).resolve().parent / "windows" / "Flow26.ico"
+QUESTION_URL = "https://github.com/drownedsnake/yolov11-customer-flow/issues/new?labels=question"
 INK, MUTED, PAPER = "#152338", "#52647a", "#f2f5f9"
 GREEN, ORANGE = "#5cf0be", "#ffc179"
 FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "sans-serif"
@@ -115,10 +118,43 @@ def _run(options, messages):
         messages.put(("error", str(exc) or type(exc).__name__))
 
 
+def ask_on_github(parent):
+    """Only a deliberate click navigates to the static, public support URL."""
+    try:
+        if webbrowser.open(QUESTION_URL, new=2):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    if messagebox.askyesno("GitHub 提问", f"未能打开浏览器。要复制提问链接吗？\n{QUESTION_URL}", parent=parent):
+        parent.clipboard_clear()
+        parent.clipboard_append(QUESTION_URL)
+
+
+def question_button(parent):
+    button = ttk.Button(parent, text="GitHub 提问 ↗", style="Question.TButton", width=0,
+                        command=lambda: ask_on_github(parent.winfo_toplevel()))
+    button.pack(side="right", padx=(8, 0))
+    return button
+
+
+def apply_icon(root):
+    with Image.open(ICON) as source:
+        # Use the original DS artwork packaged with the app at Windows icon sizes.
+        icons = [ImageTk.PhotoImage(source.ico.getimage((n, n)), master=root)
+                 for n in (256, 64, 40, 32, 16)]
+    root.ds_icons = icons
+    if sys.platform == "win32":
+        root.iconbitmap(default=str(ICON))
+    else:
+        root.iconphoto(True, *icons)
+    return icons[2]
+
+
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Flow26    |    本地客流工作台    2.3.1")
+        self.logo = apply_icon(root)
+        root.title("Flow26    |    本地客流工作台    2.3.2")
         root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
         root.minsize(955, 605)
         root.configure(bg=PAPER)
@@ -145,6 +181,9 @@ class App:
         style.configure(".", background=PAPER, foreground=INK, font=(FONT, -14))
         style.configure("TButton", padding=(10, 7), background="#e0e8f2", borderwidth=0, relief="flat")
         style.map("TButton", background=[("active", "#cedae7")])
+        style.configure("Question.TButton", font=(FONT, -13, "bold"), foreground="#096854",
+                        background=PAPER, padding=(4, 1))
+        style.map("Question.TButton", background=[("active", "#d6eee7")])
         style.configure("TNotebook", padding=0, borderwidth=0)
         style.configure("TNotebook.Tab", padding=(12, 8))
         style.map("TNotebook.Tab", foreground=[("selected", "#076451")], background=[("selected", "#d6eee7")])
@@ -156,6 +195,8 @@ class App:
             style.map(name+".TButton", background=[("disabled", "#a7b8c3"), ("active", hover)])
         header = ttk.Frame(root)
         header.pack(fill="x", padx=18, pady=(12, 10))
+        self.brand = ttk.Label(header, image=self.logo)
+        self.brand.pack(side="left", padx=(0, 8))
         ttk.Label(header, text="Flow26", font=(FONT, -24, "bold"), foreground="#0b715a").pack(side="left")
         ttk.Label(header, text="客流工作台", font=(FONT, -18, "bold")).pack(side="left", padx=(10, 18))
         for title, fn in (("选择文件夹", self.choose_folder), ("选择视频", self.choose_video),
@@ -277,7 +318,8 @@ class App:
         footer = ttk.Frame(main)
         footer.pack(side="bottom", fill="x", pady=(7, 0))
         self.credit = ttk.Label(footer, text=CREDIT, foreground="#496479", font=(FONT, -13))
-        self.credit.pack(side="right", padx=(12, 0))
+        self.credit.pack(side="right", padx=(10, 0))
+        self.question = question_button(footer)
         self.status = ttk.Label(footer, width=10, foreground=MUTED)
         self.status.pack(side="left", fill="x", expand=True)
         short = ttk.Frame(main)
@@ -1154,6 +1196,9 @@ class App:
 if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DrownedSnake.Flow26")
     window = tk.Tk()
     App(window)
     window.mainloop()

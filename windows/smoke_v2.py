@@ -74,6 +74,17 @@ def exercise_windows(tmp, paths, project):
             root.update()
             assert app.credit.winfo_viewable() and app.credit.cget("text") == "copy@drownedsnake"
             assert app.credit.winfo_width() >= app.credit.winfo_reqwidth()
+            assert app.brand.winfo_viewable() and app.logo.width() == 40
+            assert app.question.winfo_viewable() and app.question.winfo_width() >= app.question.winfo_reqwidth()
+            with patch("local_app.webbrowser.open", return_value=True) as browser:
+                app.question.invoke()
+                browser.assert_called_once_with("https://github.com/drownedsnake/yolov11-customer-flow/issues/new?labels=question", new=2)
+            with patch("local_app.webbrowser.open", side_effect=OSError), \
+                    patch.object(messagebox, "askyesno", return_value=True), \
+                    patch.object(root, "clipboard_clear") as clear, patch.object(root, "clipboard_append") as copy:
+                app.question.invoke()
+                clear.assert_called_once_with()
+                copy.assert_called_once_with(local_app.QUESTION_URL)
             app.load_videos(paths, paths[0].parent)
             root.update()
             assert app.videos == paths and app.first.size == (192, 192), diagnostic()
@@ -189,6 +200,10 @@ def exercise_windows(tmp, paths, project):
                 root.update()
                 time.sleep(.02)
             assert not errors and not quick.task and quick.pending and quick.samples, diagnostic()
+            assert quick.question.winfo_viewable()
+            with patch("local_app.webbrowser.open", return_value=True) as browser:
+                quick.question.invoke()
+                browser.assert_called_once_with(local_app.QUESTION_URL, new=2)
             assert all(row["video"] == paths[1].name for row in quick.samples)
             quick.buttons[-1].invoke()
             root.update()
@@ -196,8 +211,12 @@ def exercise_windows(tmp, paths, project):
             quick.close()
             print("One-click import and annotation passed.", flush=True)
             window = tk.Toplevel(root)
-            Training(window, lambda p: None, None)
+            trainer = Training(window, lambda p: None, None)
             root.update()
+            assert trainer.question.winfo_viewable()
+            with patch("local_app.webbrowser.open", return_value=True) as browser:
+                trainer.question.invoke()
+                browser.assert_called_once_with(local_app.QUESTION_URL, new=2)
             window.destroy()
             window = open_attributes(root, project)
             root.update()

@@ -55,7 +55,7 @@ jobs:
           }
       - name: Publish complete verified assets to GitHub Releases
         id: release
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Release Flow26 2.3.1 for Windows' && github.repository == 'drownedsnake/yolov11-customer-flow'
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Release Flow26 2.3.2 for Windows' && github.repository == 'drownedsnake/yolov11-customer-flow'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -u windows/publish_release.py
@@ -67,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        path: [fresh, v2.1.0, v2.3.0]
+        path: [fresh, v2.1.0, v2.3.1]
     steps:
       - name: Install the verified prior version
         if: matrix.path != 'fresh'
@@ -76,7 +76,7 @@ jobs:
         run: |
           curl.exe -fsSL --retry 5 --retry-all-errors "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-$env:VERSION/Flow26-Setup.exe" -o previous.exe
           if ($LASTEXITCODE) { throw 'Previous download failed' }
-          $sha = if ($env:VERSION -eq 'v2.1.0') { '74267b8626f153aea0551a2588818e1fcd5cf41ead023f472bacb380dbfaa43e' } else { '9f8efc8a7a023c4a1e29b697e476862f5ed0a31a6ef3668ad38c0182d0a96ce0' }
+          $sha = if ($env:VERSION -eq 'v2.1.0') { '74267b8626f153aea0551a2588818e1fcd5cf41ead023f472bacb380dbfaa43e' } else { '277655d39db4a65aecf99740698c10bb69fe1d43fdf601509b6017a59bafd32d' }
           if ((Get-FileHash .\previous.exe -Algorithm SHA256).Hash -ne $sha) { throw 'Old release hash mismatch' }
           $old = Join-Path $env:RUNNER_TEMP $env:VERSION
           $process = Start-Process -FilePath .\previous.exe -ArgumentList @('/test', ('"' + $old + '"')) -Wait -PassThru
@@ -88,7 +88,7 @@ jobs:
           TEST_PATH: ${{ matrix.path }}
           EXPECTED_HASH: ${{ needs.package.outputs.setup_hash }}
         run: |
-          curl.exe -fsSL --retry 5 --retry-all-errors "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.1/Flow26-Setup.exe" -o Flow26-Setup.exe
+          curl.exe -fsSL --retry 5 --retry-all-errors "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.3.2/Flow26-Setup.exe" -o Flow26-Setup.exe
           if ($LASTEXITCODE -or !(Test-Path Flow26-Setup.exe)) { throw 'Download failed' }
           if ((Get-FileHash .\Flow26-Setup.exe -Algorithm SHA256).Hash -ne $env:EXPECTED_HASH) { throw 'Setup hash mismatch' }
           $dest = Join-Path $env:RUNNER_TEMP 'Flow26'
@@ -96,16 +96,21 @@ jobs:
           if (Test-Path "$dest.log") { Get-Content "$dest.log" | Select-Object -Last 8 }
           if ($process.ExitCode -ne 0 -or !(Test-Path "$dest\Flow26.exe")) { throw "Installation failed" }
           if ($env:TEST_PATH -ne 'fresh') {
-            $marker = if ($env:TEST_PATH -eq 'v2.1.0') { 'REUSED_V210' } else { 'REUSED_V230' }
+            $marker = if ($env:TEST_PATH -eq 'v2.1.0') { 'REUSED_V210' } else { 'REUSED_V231' }
             if (!(Select-String -Path "$dest.log" -Pattern $marker)) { throw 'Incremental installation failed' }
             if (Test-Path "$dest\personal-project.txt") { throw 'User data was copied' }
             if (!(Test-Path "$env:RUNNER_TEMP\$env:TEST_PATH\personal-project.txt")) { throw 'Old data disappeared' }
           }
           if (!(Test-Path "$dest\models\orientation.onnx")) { throw 'Missing orientation model' }
+          if (!(Test-Path "$dest\windows\Flow26.ico")) { throw 'Missing DS icon' }
+          Push-Location "$dest\windows"
+          & "$dest\python\python.exe" -B -s -c "from pathlib import Path; from flow_icon import verify_icon; verify_icon(Path('../Flow26.exe').read_bytes(), Path('Flow26.ico').read_bytes(), 'Installed Flow26')"
+          if ($LASTEXITCODE) { throw 'Incorrect installed icon' }
+          Pop-Location
           $app = Start-Process -FilePath "$dest\Flow26.exe" -PassThru
           for ($i=0; $i -lt 40; $i++) {
             Start-Sleep -Seconds 1
-            $w = Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dest\python\pythonw.exe" -and $_.MainWindowTitle -like '*Flow26*2.3.1*' }
+            $w = Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dest\python\pythonw.exe" -and $_.MainWindowTitle -like '*Flow26*2.3.2*' }
             if ($w) { Write-Host $w.MainWindowTitle; $w.CloseMainWindow(); break }
             if ($app.HasExited) { break }
           }

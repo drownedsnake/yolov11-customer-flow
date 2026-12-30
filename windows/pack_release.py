@@ -6,15 +6,23 @@ import shutil
 import subprocess
 import zipfile
 
+if __package__:
+    from .flow_icon import verify_icon
+else:
+    from flow_icon import verify_icon
+
 
 def digest(p):
     with p.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-RUNTIME_FILES = {"Flow26/Flow26.exe", "Flow26/models/flow26n-person.onnx",
+# The release's launcher and artwork travel together in the embedded update.
+# An old installation supplies only hash-checked runtime files and base models.
+RUNTIME_FILES = {"Flow26/models/flow26n-person.onnx",
                  "Flow26/models/person-attributes.onnx", "Flow26/models/yolo26n.pt"}
 RUNTIME_DIRS = ("Flow26/python/", "Flow26/gpu/")
+UPDATE_FILES = {"Flow26/Flow26.exe", "Flow26/windows/Flow26.ico", "Flow26/models/orientation.onnx"}
 
 
 def make_bridge(full, bridge):
@@ -36,20 +44,24 @@ def make_bridge(full, bridge):
                 manifest.append(f"{sha}\t{item.file_size}\t{name}\n")
             else:
                 patch.writestr(name, full.read(item))
-        if (not all(key.casefold() in seen for key in RUNTIME_FILES) or
-                "flow26/models/orientation.onnx" not in seen):
-            raise ValueError("Required model or launcher missing")
+        if not all(key.casefold() in seen for key in RUNTIME_FILES | UPDATE_FILES):
+            raise ValueError("Required model, launcher or icon missing")
         patch.writestr("runtime.sha256", "".join(manifest).encode("utf-8"))
     print("Verified runtime manifest:", len(manifest), "files; embedded update bytes:", bridge.stat().st_size)
 
 
 def pack():
     archive = Path("Flow26-Windows-x64.zip")
-    archive = archive.rename("Flow26-Windows-x64-v2.3.1.zip")
+    archive = archive.rename("Flow26-Windows-x64-v2.3.2.zip")
     dest = Path("uploads")
     dest.mkdir()
     bridge = Path("Flow26-bridge.zip")
+    icon = Path("windows/Flow26.ico")
+    ico = icon.read_bytes()
     with zipfile.ZipFile(archive) as z:
+        if z.read("Flow26/windows/Flow26.ico") != ico:
+            raise ValueError("Windows artwork does not match the release")
+        verify_icon(z.read("Flow26/Flow26.exe"), ico, "Archived Flow26.exe")
         make_bridge(z, bridge)
         assert all(n.startswith("Flow26/") for n in z.namelist())
         print("Payload files:", len(z.namelist()), "longest relative path:", max(map(len, z.namelist())))
@@ -75,7 +87,8 @@ def pack():
     subprocess.run([compiler, "/target:winexe", "/optimize+", "/reference:System.Windows.Forms.dll",
                     "/reference:System.Drawing.dll", "/reference:System.IO.Compression.dll",
                     "/reference:System.IO.Compression.FileSystem.dll", f"/resource:{bridge},Flow26.bridge",
-                    f"/out:{setup}", "Generated.cs"], check=True)
+                    f"/win32icon:{icon}", f"/out:{setup}", "Generated.cs"], check=True)
+    verify_icon(setup.read_bytes(), ico, setup.name)
     bridge.unlink()
     sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(dest.iterdir())) + f"{sha}  {archive.name}\n"
     (dest / "SHA256SUMS.txt").write_text(sums, encoding="ascii")
