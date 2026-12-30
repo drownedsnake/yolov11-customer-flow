@@ -48,3 +48,10 @@ gpu/
 
 # Portable builds
 dist/
+
+# Local appearance training and installer work files
+attribute_runs/
+attribute_photos/
+uploads/
+Generated.cs
+Flow26-Windows-x64.zip*

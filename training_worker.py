@@ -34,6 +34,7 @@ def main(run):
     from ultralytics import YOLO, settings
     from ultralytics.models.yolo.detect import DetectionTrainer
     from train_local import check_base
+    from training_state import digest, load_state, save_state
 
     settings.update({k: False for k in ("sync", "clearml", "comet", "dvc", "mlflow", "raytune",
                                          "tensorboard", "wandb") if k in settings})
@@ -59,6 +60,13 @@ def main(run):
                         dst.bias.copy_(src.bias[:1])
                     branch[-1] = dst
                 setattr(target, key, branches)
+            parent = options.get("initial_checkpoint")
+            if parent:
+                source = run / ("parent" + Path(parent["path"]).suffix.lower())
+                if digest(source) != parent["sha256"]:
+                    raise ValueError("续训快照校验失败，未加载。")
+                load_state(model, source)
+                report("已载入上轮行人模型的全部参数。")
             return model
 
     model = YOLO(str(base))
@@ -75,8 +83,10 @@ def main(run):
     if not pt.is_file():
         raise FileNotFoundError("未生成 best.pt，原模型未改动。")
     report("正在导出最佳轮次的 ONNX 模型…")
-    path = Path(YOLO(str(pt)).export(format="onnx", imgsz=options["imgsz"], batch=1,
-                                    simplify=False, dynamic=False, opset=17, device="cpu"))
+    best = YOLO(str(pt))
+    state_hash = save_state(best.model.float(), pt.with_name("person_state.npz"))
+    path = Path(best.export(format="onnx", imgsz=options["imgsz"], batch=1,
+                            simplify=False, dynamic=False, opset=17, device="cpu"))
     import hashlib
     import cv2
     import numpy as np
@@ -92,7 +102,8 @@ def main(run):
     count = len(detector.detect(frame, 0.25))
     info = dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(), output_shape=list(output.shape),
                 validation_image=image_path.name, detections=count, device=options["device"],
-                device_name=name, requested_device=options["requested_device"])
+                device_name=name, requested_device=options["requested_device"],
+                state_sha256=state_hash, initial_checkpoint=options.get("initial_checkpoint"))
     (run / "verified.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
     report(f"已通过本地推理检查 · 验证集首张抽查识别 {count} 人。请用未参与训练的录像核对计数。")
 

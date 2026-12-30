@@ -56,7 +56,7 @@ class Detector:
                 raise RuntimeError("当前环境未安装 GPU 版 ONNX Runtime。请切回 CPU 或按说明安装 CUDA 版。")
             providers.insert(0, "CUDAExecutionProvider")
         options = ort.SessionOptions()
-        options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+        options.intra_op_num_threads = int(os.environ.get("FLOW26_THREADS", min(4, os.cpu_count() or 1)))
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
         if providers[0] not in self.session.get_providers():
             raise RuntimeError("CUDA 初始化失败，请检查驱动、CUDA 和 cuDNN，或选择 CPU。")

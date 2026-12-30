@@ -1,4 +1,4 @@
-"""Local desktop entry point for one video. Tk widgets stay on the main thread."""
+"""Local desktop entry point for local batch processing. Tk widgets stay on the main thread."""
 
 import json
 import math
@@ -64,36 +64,44 @@ def read_first(path):
         capture.release()
 
 
-def analyze(options, messages):
-    """Send at most one pending preview to Tk, even on very fast videos."""
-    last = 0.0
+from batch_flow import list_videos, run_batch, worker_count
+from crossing import validate_gate
+from reporting import write_flow_report
 
-    def preview(frame, current, total, forward, reverse):
-        nonlocal last
-        now = time.monotonic()
-        if not messages.empty() or now - last < 0.1:
+
+def rescale(points, source, target):
+    if not points:
+        return []
+    return [(round(x * (target[0]-1) / (source[0]-1)), round(y * (target[1]-1) / (source[1]-1)))
+            for x, y in points]
+
+
+def options_for_report(place, dates, adjust, direction):
+    return dict(place=place.strip(), date_label=dates.strip(), adjust=bool(adjust),
+                back_direction={"未设置": None, "正向": "forward", "反向": "reverse"}[direction])
+
+
+def _run(options, output, report, messages):
+    def notify(item):
+        if item["state"] == "running" and messages.qsize() > 12:
             return
-        last = now
-        scale = min(1152 / frame.shape[1], 720 / frame.shape[0])
-        if scale < 1:
-            frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        messages.put(("preview", image, current, total, forward, reverse))
-
+        messages.put(("progress", item))
     try:
-        from flow import analyze_video, write_report
-
-        options = options.copy()
-        output = options.pop("output")
-        result = analyze_video(**options, progress=preview)
-        try:
-            write_report([result], output, options["stop"])
-        except OSError as exc:
-            messages.put(("save_error", result, str(exc)))
+        rows = run_batch(progress=notify, **options)
+        messages.put(("results", rows))
+        if any(not row.get("error") for row in rows):
+            try:
+                write_flow_report(rows, output, stop=options["stop"], **report)
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                messages.put(("save_error", str(exc)))
+                return
+            messages.put(("done", None))
         else:
-            messages.put(("done", result))
+            messages.put(("error", "所有视频都处理失败。首个错误：" + rows[0]["error"]))
     except InterruptedError:
-        messages.put(("cancelled",))
+        messages.put(("cancelled", None))
     except Exception as exc:
         messages.put(("error", str(exc) or type(exc).__name__))
 
@@ -101,105 +109,173 @@ def analyze(options, messages):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Flow26  ·  本地客流分析与训练")
-        root.geometry(f"{min(1120, root.winfo_screenwidth()-40)}x{min(720, root.winfo_screenheight()-90)}")
-        root.minsize(860, 570)
+        root.title("Flow26    |    本地客流工作台    2.0")
+        root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
+        root.minsize(955, 605)
         root.configure(bg=PAPER)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.video = self.weights = self.first = self.preview = None
-        self.points = []
+        self.video = self.weights = self.first = self.preview = self.output = self.source_root = None
+        self.points, self.region, self.videos, self.results = [], [], [], []
+        self.default_gate, self.overrides, self.progress, self.controls = {}, {}, {}, []
         self.running = self.closing = False
-        self.controls = []
         self.messages = Queue()
-
+        self.mode = tk.StringVar(value="计数线")
+        self.custom = tk.BooleanVar()
+        self.recursive = tk.BooleanVar(value=True)
+        self.classify = tk.BooleanVar(value=True)
+        self.adjust = tk.BooleanVar()
+        self.fresh = True
         style = ttk.Style(root)
         style.theme_use("clam")
-        style.configure(".", font=(FONT, -14), foreground=INK, background=PAPER)
-        style.configure("TButton", padding=(10, 7), background="#dfe7f1", borderwidth=0)
-        style.map("TButton", background=[("active", "#cfdeed")])
+        style.configure(".", background=PAPER, foreground=INK, font=(FONT, -14))
+        style.configure("TButton", padding=(10, 7), background="#e0e8f2", borderwidth=0, relief="flat")
+        style.map("TButton", background=[("active", "#cedae7")])
+        style.configure("TNotebook", padding=0, borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(12, 8))
+        style.map("TNotebook.Tab", foreground=[("selected", "#076451")], background=[("selected", "#d6eee7")])
+        style.configure("Treeview", rowheight=27, fieldbackground="white", background="white")
+        style.configure("Treeview.Heading", padding=4, font=(FONT, -13, "bold"))
+        style.configure("TProgressbar", background="#138461", troughcolor="#dae4f0", borderwidth=0)
         for name, color, hover in (("Go", "#136752", "#095541"), ("Stop", "#ab3d34", "#812b23")):
-            style.configure(name + ".TButton", foreground="white", background=color, padding=11)
-            style.map(name + ".TButton", background=[("disabled", "#c4d0dd"), ("active", hover)])
-        style.configure("TProgressbar", background="#168565", troughcolor="#dce3ec", borderwidth=0)
-
-        header = tk.Frame(root, bg=PAPER)
-        header.pack(fill="x", padx=22, pady=(17, 13))
-        ttk.Label(header, text="客流计数", font=(FONT, -23, "bold")).pack(side="left")
-        self.button(header, "选择视频", self.choose_video).pack(side="right")
-        self.button(header, "视频训练", self.open_trainer).pack(side="right", padx=(0, 8))
-        self.title = ttk.Label(header, text="本地视频分析", foreground=MUTED, width=25)
-        self.title.pack(side="left", padx=20, fill="x", expand=True)
-
-        panel = tk.Frame(root, bg=PAPER, width=255)
-        panel.pack(side="right", padx=(0, 22), pady=(0, 16), fill="y")
-        self.action = ttk.Button(panel, text="开始检测", style="Go.TButton", command=self.toggle)
-        self.action.pack(side="bottom", fill="x")
-        self.folder = ttk.Button(panel, text="打开结果目录", command=self.open_folder, state="disabled")
-        self.folder.pack(side="bottom", fill="x", pady=8)
-        ttk.Label(panel, text="检测设置", font=(FONT, -17, "bold")).pack(anchor="w", pady=(4, 10))
-        self.model = ttk.Label(panel, text="Flow26n  ·  行人专用", width=26, foreground=MUTED)
-        self.model.pack(anchor="w")
-        buttons = tk.Frame(panel, bg=PAPER)
-        buttons.pack(fill="x", pady=(7, 14))
-        self.button(buttons, "选择 ONNX", self.choose_model).pack(side="left")
-        self.button(buttons, "恢复默认", self.reset_model).pack(side="right")
-
-        devices = ["CPU"]
-        if "CUDAExecutionProvider" in get_available_providers():
-            devices.append("CUDA")
-        self.device = self.field(panel, "计数设备", "CPU", devices)
-        self.anchor = self.field(panel, "计数位置", "框中心", ["框中心", "脚点"])
-        self.conf = self.field(panel, "置信度", "0.25")
+            style.configure(name+".TButton", foreground="white", background=color, padding=(12, 9))
+            style.map(name+".TButton", background=[("disabled", "#a7b8c3"), ("active", hover)])
+        header = ttk.Frame(root)
+        header.pack(fill="x", padx=18, pady=(12, 10))
+        ttk.Label(header, text="Flow26", font=(FONT, -24, "bold"), foreground="#0b715a").pack(side="left")
+        ttk.Label(header, text="客流工作台", font=(FONT, -18, "bold")).pack(side="left", padx=(10, 18))
+        for title, fn in (("选择文件夹", self.choose_folder), ("选择视频", self.choose_video),
+                          ("视频训练", self.open_trainer), ("男女模型", self.open_attributes),
+                          ("合并旧表", self.merge)):
+            b = self.button(header, title, fn)
+            if title == "选择文件夹":
+                b.configure(style="Go.TButton")
+            b.pack(side="right", padx=(7, 0))
+        chk = ttk.Checkbutton(header, variable=self.recursive, text="含子目录")
+        chk.pack(side="right")
+        self.controls.append(chk)
+        right = ttk.Frame(root, width=302)
+        right.pack(side="right", fill="y", padx=(0, 16), pady=(0, 12))
+        right.pack_propagate(False)
+        self.action = ttk.Button(right, text="开始统计并出表", style="Go.TButton", command=self.toggle)
+        self.action.pack(side="bottom", fill="x", pady=(8, 0))
+        actions = ttk.Frame(right)
+        actions.pack(side="bottom", fill="x")
+        self.review = ttk.Button(actions, text="复核与修正", command=self.review_events)
+        self.review.pack(side="left", expand=True, fill="x", padx=(0, 4))
+        self.folder = ttk.Button(actions, text="打开结果目录", command=self.open_folder)
+        self.folder.pack(side="left", expand=True, fill="x")
+        tabs = ttk.Notebook(right)
+        tabs.pack(fill="both", expand=True)
+        self.tabs = tabs
+        panel, forms, models = [ttk.Frame(tabs, padding=(7, 8)) for _ in range(3)]
+        for f, t in ((panel, "统计设置"), (forms, "出表"), (models, "模型与机位")):
+            tabs.add(f, text=t)
+        self.workers = self.field(panel, "并行进程（0 自动）", "0")
+        self.anchor = self.field(panel, "过线位置", "脚点", ["脚点", "框中心"])
+        self.conf = self.field(panel, "检测置信度", "0.25")
         self.stride = self.field(panel, "帧间隔", "1")
-        self.margin = self.field(panel, "缓冲带（像素）", "3")
-        ttk.Label(panel, text="在画面上依次点击两个端点即可重新画线。箭头指向穿越后的那一侧。帧间隔设为 1 时逐帧检测。",
-                  wraplength=226, foreground=MUTED).pack(anchor="w", pady=10)
-
-        main = tk.Frame(root, bg=PAPER)
-        main.pack(fill="both", expand=True, padx=(22, 20), pady=(0, 16))
+        self.margin = self.field(panel, "缓冲带（像素）", "5")
+        self.confirm = self.field(panel, "连续确认帧", "2")
+        self.rearm = self.field(panel, "折返间隔（秒）", "0.8")
+        self.threshold = self.field(panel, "男女判断阈值", "0.70")
+        self.check(panel, "统计男女与未判定", self.classify)
+        self.hint(panel, "按轨迹综合多帧作外观估计。不能确定的样本仍计入总数。人群密集建议逐帧检测。")
+        self.place = self.field(forms, "商圈 / 地点", "", width=18)
+        self.date_label = self.field(forms, "报表日期", "", width=18)
+        self.start = self.field(forms, "首段开始", "", width=18)
+        self.back = self.field(forms, "背面方向", "未设置", ["未设置", "正向", "反向"])
+        self.hint(forms, "连续录像可填起始时间，如 2026-12-25 08:30:00。按列表顺序累计各片实际时长。不连续请留空。报表日期仅用于标题。")
+        self.hint(forms, "按实际机位设置哪个方向背对镜头。未设置时背面人数留空。")
+        self.check(forms, "附加旧表修正列", self.adjust)
+        self.hint(forms, "80–120 人按 75%，超过 120 人按 2/3。原始人数和过线明细会保留。")
+        devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in get_available_providers() else [])
+        self.device = self.field(models, "计数设备", "CPU", devices)
+        self.hint(models, "此设备仅用于客流检测。训练会自动测试 NVIDIA 显卡并优先使用可用显卡。")
+        self.model = ttk.Label(models, text="行人检测 · Flow26n", wraplength=264, font=(FONT, -14, "bold"))
+        self.model.pack(anchor="w", pady=8)
+        row = ttk.Frame(models)
+        row.pack(fill="x")
+        self.button(row, "选择 ONNX", self.choose_model).pack(side="left")
+        self.button(row, "恢复默认", self.reset_model).pack(side="left", padx=6)
+        self.hint(models, "按机位保存计数折线与有效区域。用于同机位、不同分辨率的录像时，坐标按比例缩放。")
+        row = ttk.Frame(models)
+        row.pack(fill="x", pady=6)
+        self.button(row, "保存机位", lambda: self.preset(True)).pack(side="left")
+        self.button(row, "加载机位", lambda: self.preset(False)).pack(side="left", padx=6)
+        self.hint(models, "默认编辑整批共享的机位。双击队列中的某段，勾选“单独设置”可仅为这段录像调整。")
+        main = ttk.Frame(root)
+        main.pack(fill="both", expand=True, padx=16, pady=(0, 12))
         strip = tk.Frame(main, bg=INK)
         strip.pack(fill="x")
         self.counts = []
-        for label, color in (("正向", GREEN), ("反向", ORANGE), ("过线合计", "white")):
-            item = tk.Label(strip, bg=INK, fg=color, font=(FONT, -18, "bold"), pady=10)
+        for label, color in (("总人次", "white"), ("正向", GREEN), ("反向", ORANGE),
+                             ("男", "#b4d9ff"), ("女", "#ffcee0"), ("未判定", "#d4ddea")):
+            item = tk.Label(strip, bg=INK, fg=color, font=(FONT, -16, "bold"), pady=10)
             item.pack(side="left", expand=True)
             self.counts.append((label, item))
         self.set_counts(0, 0)
-        tools = tk.Frame(main, bg=PAPER)
-        tools.pack(side="bottom", fill="x", pady=(9, 0))
-        self.swap = self.button(tools, "交换方向", lambda: self.set_points(self.points[::-1]))
-        self.swap.pack(side="left")
-        self.clear = self.button(tools, "清除", lambda: self.set_points([]))
-        self.clear.pack(side="left", padx=8)
-        self.center = self.button(tools, "恢复中线", self.center_line)
-        self.center.pack(side="left")
-        self.status = ttk.Label(tools, width=12, anchor="e", foreground=MUTED)
-        self.status.pack(side="right", fill="x", expand=True)
+        self.title = ttk.Label(main, text="添加视频或选择整个文件夹", width=10, foreground=MUTED)
+        self.title.pack(fill="x", pady=(6, 5))
         self.bar = ttk.Progressbar(main, maximum=100)
-        self.bar.pack(side="bottom", fill="x", pady=(8, 0))
-        self.canvas = tk.Canvas(main, bg="#0d1625", width=1, height=1, highlightthickness=0)
+        self.bar.pack(side="bottom", fill="x", pady=(5, 0))
+        self.status = ttk.Label(main, width=10, foreground=MUTED)
+        self.status.pack(side="bottom", fill="x", pady=(7, 0))
+        listing = ttk.Frame(main)
+        listing.pack(side="bottom", fill="x", pady=(5, 0))
+        self.table = ttk.Treeview(listing, columns=("clip","state","all","male","female","unknown"),
+                                  show="headings", height=4 if root.winfo_screenheight() >= 820 else 3, selectmode="browse")
+        scroll = ttk.Scrollbar(listing, orient="vertical", command=self.table.yview)
+        scroll.pack(side="right", fill="y")
+        self.table.configure(yscrollcommand=scroll.set)
+        for col, title, size in zip(self.table["columns"], ("视频队列 · 双击预览","状态","人次","男","女","未判定"),
+                                     (210, 93, 48, 45, 45, 64)):
+            self.table.heading(col, text=title)
+            self.table.column(col, width=size, minwidth=40, stretch=col=="clip", anchor="w" if col=="clip" else "center")
+        self.table.pack(fill="both", expand=True)
+        self.table.bind("<Double-1>", self.select_row)
+        self.table.bind("<Return>", self.select_row)
+        self.table.tag_configure("error", foreground="#bd403a")
+        self.table.tag_configure("done", foreground="#147454")
+        tools = ttk.Frame(main)
+        tools.pack(side="bottom", fill="x", pady=(6, 0))
+        for mode in ("计数线", "有效区"):
+            rb = ttk.Radiobutton(tools, text=mode, variable=self.mode, value=mode, command=self.switch_mode)
+            self.controls.append(rb)
+            rb.pack(side="left", padx=(0, 4))
+        for label, fn in (("撤销", self.undo), ("清除", self.clear), ("换向", self.swap), ("中线", self.center_line)):
+            self.button(tools, label, fn).pack(side="left", padx=2)
+        self.check(tools, "单独设置", self.custom, self.scope, side="right")
+        self.canvas = tk.Canvas(main, bg="#111e30", width=1, height=1, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.render)
         self.canvas.bind("<Button-1>", self.click)
-        self.set_points([])
-        active = last_model()
-        if active:
-            self.use_model(active, remember=False)
+        self.canvas.bind("<Button-3>", lambda e: self.undo() if not self.running else None)
+        self.status.configure(text="同机位可共用计数线，不同机位请逐段设置或分批导入。")
+        self.enable_controls()
+        if last_model():
+            self.use_model(last_model(), remember=False)
 
+    def hint(self, panel, msg):
+        ttk.Label(panel, text=msg, wraplength=270, foreground=MUTED, justify="left").pack(anchor="w", pady=7)
+
+    def check(self, panel, title, variable, command=None, side="top"):
+        c = ttk.Checkbutton(panel, text=title, variable=variable, command=command)
+        c.pack(side=side, anchor="w", pady=5)
+        self.controls.append(c)
     def button(self, parent, label, command):
         widget = ttk.Button(parent, text=label, command=command)
         self.controls.append(widget)
         return widget
 
-    def field(self, panel, label, default, values=None):
+    def field(self, panel, label, default, values=None, width=11):
         row = tk.Frame(panel, bg=PAPER)
-        row.pack(fill="x", pady=5)
+        row.pack(fill="x", pady=3)
         ttk.Label(row, text=label).pack(side="left")
         var = tk.StringVar(value=default)
         if values:
             widget = ttk.Combobox(row, textvariable=var, values=values, width=9, state="readonly")
         else:
-            widget = ttk.Entry(row, textvariable=var, width=11)
+            widget = ttk.Entry(row, textvariable=var, width=width)
         widget.pack(side="right", ipady=3)
         self.controls.append(widget)
         return var
@@ -235,195 +311,377 @@ class App:
     def reset_model(self):
         self.use_model(None)
 
+    def open_attributes(self):
+        from attributes_ui import open_attributes
+        open_attributes(self.root)
+
+    def merge(self):
+        from report_ui import open_merge
+        open_merge(self.root)
+
+    def review_events(self):
+        from report_ui import open_review
+        sources = {r["video"]: path for r, path in zip(self.results, self.videos)}
+        open_review(self.root, self.results, self.output, sources=sources, **self.report_settings())
+
+    def report_settings(self):
+        return options_for_report(self.place.get(), self.date_label.get(), self.adjust.get(), self.back.get())
+
     def choose_video(self):
-        path = filedialog.askopenfilename(
-            title="选择视频", filetypes=[("视频", "*.mp4 *.mov *.avi *.mkv *.m4v"), ("所有文件", "*.*")]
-        )
-        if not path:
-            return
-        try:
-            self.first = read_first(path)
-        except (ValueError, cv2.error) as exc:
-            messagebox.showerror("视频打开失败", str(exc))
-            return
-        self.video = Path(path)
-        self.title.configure(text=f"{self.first.width} × {self.first.height}    {self.video.name}")
-        self.folder.state(["disabled"])
-        self.center_line()
+        paths = filedialog.askopenfilenames(title="选择一段或多段录像", filetypes=[
+            ("视频文件", "*.mp4 *.avi *.mov *.mkv *.m4v *.wmv *.webm *.mpg *.mpeg *.ts"), ("全部文件", "*.*")])
+        if paths:
+            self.load_videos(paths, None)
 
-    def center_line(self):
-        w, h = self.first.size
-        self.set_points([(0, h // 2), (w - 1, h // 2)])
+    def choose_folder(self):
+        path = filedialog.askdirectory(title="选择录像文件夹")
+        if path:
+            try:
+                self.load_videos(list_videos(path, self.recursive.get()), path)
+            except OSError as exc:
+                messagebox.showerror("无法读取文件夹", str(exc), parent=self.root)
 
-    def set_counts(self, forward, reverse):
-        for (label, widget), number in zip(self.counts, (forward, reverse, forward + reverse)):
-            widget.configure(text=f"{label}  {number:,}")
-
-    def set_points(self, points):
-        self.points = points
-        self.preview = None
+    def load_videos(self, paths, folder=None):
+        files = list(dict.fromkeys(Path(p).absolute() for p in paths))
+        if not files:
+            return messagebox.showinfo("没有录像", "该目录中未找到支持的文件，请核对是否包含子目录。", parent=self.root)
+        bad = set()
+        for i, p in enumerate(files):
+            try:
+                first = read_first(p)
+                break
+            except (ValueError, cv2.error, OSError):
+                bad.add(i)
+        else:
+            return messagebox.showerror("无法导入", "没有可解码的录像，请检查文件或视频编码。", parent=self.root)
+        self.source_root = Path(folder).absolute() if folder else None
+        self.videos, self.results, self.progress, self.output = files, [], {}, None
+        self.first, self.video = first, p
+        self.overrides.clear()
+        self.custom.set(False)
+        self.mode.set("计数线")
+        self.region = []
+        self.table.delete(*self.table.get_children())
+        self.keys = [f.relative_to(self.source_root).as_posix() if self.source_root else f.name for f in files]
+        for k, key in enumerate(self.keys):
+            self.table.insert("", "end", iid=str(k), values=(key, "损坏待检" if k in bad else "排队", "—", "—", "—", "—"))
+        self.table.selection_set(str(i))
+        self.table.see(str(i))
         self.bar["value"] = 0
         self.set_counts(0, 0)
-        self.status.configure(text=["点击起点", "点击终点", "准备就绪"][len(points)] if self.video else "")
+        self.center_line()
+        self.set_title(i)
+        self.switch_mode()
+
+    def set_title(self, i):
+        w, h = self.first.size
+        self.title.configure(text=f"{i+1} / {len(self.videos)}    {w} × {h}    {self.keys[i]}")
+
+    def select_row(self, event=None):
+        if self.running or not self.table.selection():
+            return
+        i = int(self.table.selection()[0])
+        path = self.videos[i]
+        try:
+            image = read_first(path)
+        except Exception as exc:
+            return messagebox.showerror("无法预览", str(exc), parent=self.root)
+        self.video, self.first, self.preview = path, image, None
+        self.custom.set(str(path) in self.overrides)
+        self.display_gate(self.overrides.get(str(path), self.default_gate))
+        self.set_title(i)
+        self.mode.set("计数线")
+        self.switch_mode()
+
+    def switch_mode(self):
+        self.fresh = True
+        self.preview = None
+        who = "仅本片" if self.custom.get() else "整批共享"
+        tip = "沿入口依次点击两点或多点，右键撤销。箭头表示正向。" if self.mode.get() == "计数线" else (
+            "沿有效区域边缘依次点击至少三点，自动闭合。清除后统计全画面。")
+        self.status.configure(text=f"{who}  ·  {tip}")
+        self.render()
+
+    def scope(self):
+        if not self.video:
+            self.custom.set(False)
+            return
+        if self.custom.get():
+            self.save_gate()
+        else:
+            self.overrides.pop(str(self.video), None)
+            self.display_gate(self.default_gate)
+        i = self.videos.index(self.video)
+        self.table.set(str(i), "clip", ("◆ " if self.custom.get() else "") + self.keys[i])
+        self.switch_mode()
+
+    def display_gate(self, data):
+        self.points = rescale(data["line"], data["reference_size"], self.first.size)
+        self.region = rescale(data["roi"], data["reference_size"], self.first.size)
+        self.enable_controls()
+
+    def current_gate(self):
+        return dict(line=list(self.points), roi=list(self.region), reference_size=list(self.first.size))
+
+    def save_gate(self):
+        if not self.video:
+            return
+        if self.custom.get():
+            self.overrides[str(self.video)] = self.current_gate()
+        else:
+            self.default_gate = self.current_gate()
+        self.preview = None
         self.enable_controls()
         self.render()
 
-    def enable_controls(self):
-        for widget in self.controls:
-            widget.state(["disabled" if self.running else "!disabled"])
-        for widget, ready in ((self.center, self.video), (self.clear, self.points), (self.swap, len(self.points) == 2)):
-            if not ready:
-                widget.state(["disabled"])
-        self.action.state(["!disabled" if len(self.points) == 2 else "disabled"])
-        self.canvas.configure(cursor="arrow" if self.running else ("crosshair" if self.video else "hand2"))
+    def preset(self, save):
+        if not self.video:
+            return messagebox.showinfo("机位", "请先加载录像。")
+        try:
+            if save:
+                validate_gate(self.points, self.region)
+                fn = filedialog.asksaveasfilename(title="保存机位", defaultextension=".json",
+                                                   filetypes=[("机位设置", "*.json")])
+                if fn:
+                    Path(fn).write_text(json.dumps(self.current_gate(), indent=2), encoding="utf8")
+            else:
+                fn = filedialog.askopenfilename(title="加载机位", filetypes=[("机位设置", "*.json")])
+                if not fn:
+                    return
+                obj = json.loads(Path(fn).read_text(encoding="utf8"))
+                a, b = validate_gate(obj["line"], obj["roi"])
+                w, h = obj["reference_size"]
+                if min(w, h) < 2 or not all(0 <= x < w and 0 <= y < h for x, y in a+b):
+                    raise ValueError("计数线或有效区超出参考画面。")
+                self.display_gate(obj)
+                self.fresh = True
+                self.save_gate()
+        except Exception as exc:
+            messagebox.showerror("机位设置错误", str(exc), parent=self.root)
+
+    def center_line(self):
+        if self.first:
+            w, h = self.first.size
+            self.points = [(0, h//2), (w-1, h//2)]
+            self.mode.set("计数线")
+            self.fresh = True
+            self.save_gate()
+
+    def swap(self):
+        self.points.reverse()
+        self.save_gate()
+
+    def editing(self):
+        return self.region if self.mode.get() == "有效区" else self.points
+
+    def clear(self):
+        self.editing().clear()
+        self.fresh = False
+        self.save_gate()
+
+    def undo(self):
+        if self.editing():
+            self.editing().pop()
+            self.fresh = False
+            self.save_gate()
 
     def click(self, event):
         if self.running:
             return
         if not self.video:
-            self.choose_video()
+            self.choose_folder()
             return
         x, y, w, h = self.rect
-        if x <= event.x < x + w and y <= event.y < y + h:
-            point = (round((event.x - x) * (self.first.width - 1) / (w - 1)),
-                     round((event.y - y) * (self.first.height - 1) / (h - 1)))
-            if len(self.points) != 1:
-                self.set_points([point])
-            elif point != self.points[0]:
-                self.set_points(self.points + [point])
+        if x <= event.x < x+w and y <= event.y < y+h:
+            pt = (round((event.x-x) * (self.first.width-1)/(w-1)),
+                  round((event.y-y) * (self.first.height-1)/(h-1)))
+            data = self.editing()
+            if self.fresh:
+                data.clear()
+            self.fresh = False
+            if pt not in data:
+                data.append(pt)
+            self.save_gate()
+
+    def enable_controls(self):
+        for widget in self.controls:
+            widget.state(["disabled" if self.running else "!disabled"])
+        self.action.state(["!disabled" if self.video else "disabled"])
+        self.folder.state(["!disabled" if self.output and self.output.exists() and not self.running else "disabled"])
+        self.review.state(["!disabled" if self.results and not self.running else "disabled"])
+        self.canvas.configure(cursor="arrow" if self.running else ("crosshair" if self.video else "hand2"))
+
+    def set_counts(self, forward, reverse, male=0, female=0, unknown=0):
+        for (label, widget), number in zip(self.counts, (forward+reverse, forward, reverse, male, female, unknown)):
+            widget.configure(text=f"{label}  {number:,}")
 
     def render(self, event=None):
         canvas = self.canvas
         cw, ch = canvas.winfo_width(), canvas.winfo_height()
         canvas.delete("all")
         if self.first is None:
-            canvas.create_text(cw / 2, ch / 2 - 16, text="点击选择视频", font=(FONT, -21, "bold"), fill="white")
-            canvas.create_text(cw / 2, ch / 2 + 21, text="MP4   /   AVI   /   MOV   /   MKV",
-                               font=(FONT, -13), fill="#a3b6cd")
+            canvas.create_text(cw/2, ch/2-42, text="＋", font=(FONT, -36), fill=GREEN)
+            canvas.create_text(cw/2, ch/2, text="选择整个录像文件夹", font=(FONT, -22, "bold"), fill="white")
+            canvas.create_text(cw/2, ch/2+35, text="自动匹配不同片长   ·   多进程统计   ·   合并导出 Excel",
+                               font=(FONT, -14), fill="#a3b6cd")
             return
-        fw, fh = self.first.size
-        x, y, w, h = self.rect = fit(fw, fh, cw, ch)
         image = self.preview if self.preview is not None else self.first
+        x, y, w, h = self.rect = fit(*image.size, cw, ch)
         self.photo = ImageTk.PhotoImage(image.resize((w, h), Image.Resampling.BILINEAR))
         canvas.create_image(x, y, image=self.photo, anchor="nw")
         if self.preview is not None:
             return
-        coords = [(x + px * (w - 1) / (fw - 1), y + py * (h - 1) / (fh - 1)) for px, py in self.points]
-        for px, py in coords:
-            canvas.create_oval(px-5, py-5, px+5, py+5, fill="white", outline=INK, width=2)
-        if len(coords) == 2:
-            (a, b), (c, d) = coords
-            canvas.create_line(a, b, c, d, fill=INK, width=5)
-            canvas.create_line(a, b, c, d, fill="white", width=2)
-            mid_x, mid_y = (a+c)/2, (b+d)/2
+        def screen(pts):
+            return [(x+a, y+b) for a, b in rescale(pts, self.first.size, (w, h))]
+        for pts, closed, color in ((self.region, True, ORANGE), (self.points, False, GREEN)):
+            coords = screen(pts)
+            if len(coords) >= 2:
+                path = coords + ([coords[0]] if closed and len(coords)>2 else [])
+                canvas.create_line(*path, fill=INK, width=5)
+                canvas.create_line(*path, fill=color, width=3, dash=(7, 3) if closed else ())
+            for px, py in coords:
+                canvas.create_oval(px-5, py-5, px+5, py+5, fill="white", outline=INK, width=2)
+        coords = screen(self.points)
+        for (a,b),(c,d) in zip(coords, coords[1:]):
+            midx, midy = (a+c)/2, (b+d)/2
             length = math.hypot(c-a, d-b)
-            for sign, label, color in ((1, "正向", GREEN), (-1, "反向", ORANGE)):
-                dx, dy = sign * (b-d) / length, sign * (c-a) / length
-                canvas.create_line(mid_x, mid_y, mid_x+dx*36, mid_y+dy*36,
+            if length < 2:
+                continue
+            dx, dy = (b-d)/length, (c-a)/length
+            for color, sign in ((GREEN, 1), (ORANGE, -1)):
+                canvas.create_line(midx, midy, midx+dx*sign*27, midy+dy*sign*27,
                                    fill=color, arrow="last", width=3)
-                tx = max(23, min(cw - 23, mid_x + dx*56))
-                ty = max(13, min(ch - 13, mid_y + dy*56))
-                canvas.create_rectangle(tx-22, ty-12, tx+22, ty+12, fill=INK, outline="")
-                canvas.create_text(tx, ty, text=label, fill=color, font=(FONT, -13, "bold"))
+        canvas.create_text(x+10, y+10, anchor="nw", text="  " + ("单独机位" if self.custom.get() else "共享机位"),
+                           fill=INK, font=(FONT, -13, "bold"), tags="gate")
+        left, top, right, bottom = canvas.bbox("gate")
+        canvas.create_rectangle(left-3, top-3, right+9, bottom+3, outline="", fill=GREEN)
+        canvas.tag_raise("gate")
+
+    def settings(self):
+        confidence, stride, margin = float(self.conf.get()), int(self.stride.get()), float(self.margin.get())
+        confirm, rearm = int(self.confirm.get()), float(self.rearm.get())
+        threshold, workers = float(self.threshold.get()), int(self.workers.get())
+        if not (0 < confidence <= 1 and stride >= 1 and 0 <= margin <= 1000 and 0.5 <= threshold <= 1
+                and 1 <= confirm <= 60 and 0 <= rearm <= 3600 and 0 <= workers <= 16):
+            raise ValueError("进程数 0–16，帧间隔至少 1，确认 1–60 帧，男女阈值 0.5–1。请核对参数。")
+        for item in [self.default_gate, *self.overrides.values()]:
+            validate_gate(item["line"], item["roi"])
+        start_time = datetime.fromisoformat(self.start.get().strip()) if self.start.get().strip() else None
+        if start_time and start_time.tzinfo:
+            raise ValueError("请输入不带时区的录像本地时间。")
+        from attributes import BASE, active_model, get_classifier
+        model = active_model() or BASE
+        if self.classify.get():
+            get_classifier(model)
+        return dict(videos=self.videos, root=self.source_root, **self.default_gate,
+                    overrides=self.overrides, weights=self.weights,
+                    workers=workers, start_time=start_time, device=self.device.get().lower(),
+                    confidence=confidence, skip_frames=stride, margin=margin, confirm_frames=confirm,
+                    rearm_seconds=rearm, anchor="foot" if self.anchor.get()=="脚点" else "center",
+                    classify=self.classify.get(), attribute_model=str(model), attribute_threshold=threshold)
 
     def toggle(self):
         if self.running:
             self.stop.set()
             self.action.state(["disabled"])
-            self.status.configure(text="正在停止…")
+            self.status.configure(text="正在停止所有进程…")
             return
         try:
-            confidence, stride, margin = float(self.conf.get()), int(self.stride.get()), float(self.margin.get())
-            if not (0 < confidence <= 1 and stride >= 1 and math.isfinite(margin) and margin >= 0):
-                raise ValueError
-        except ValueError:
-            messagebox.showerror("检查检测设置", "置信度应大于 0 且不超过 1，帧间隔为正整数，缓冲带不能为负数。")
+            options = self.settings()
+        except Exception as exc:
+            messagebox.showerror("设置有误", f"{exc}\n请检查各片计数线、有效区和出表时间。", parent=self.root)
             return
-        default = Path.cwd() / "outputs"
-        try:
-            default.mkdir(exist_ok=True)
-        except OSError:
-            default = Path.home()
-        output = filedialog.asksaveasfilename(
-            title="保存客流统计表", initialdir=str(default), defaultextension=".xlsx",
-            initialfile=f"{self.video.stem}_{datetime.now():%Y%m%d_%H%M%S}.xlsx", filetypes=[("Excel", "*.xlsx")]
-        )
+        name = self.source_root.name if self.source_root else self.videos[0].stem
+        output = filedialog.asksaveasfilename(title="保存客流统计表", defaultextension=".xlsx",
+                    initialfile=f"{name}_客流_{datetime.now():%Y%m%d_%H%M%S}.xlsx", filetypes=[("Excel", "*.xlsx")])
         if not output:
             return
-        if Path(output).suffix.lower() != ".xlsx":
-            messagebox.showerror("检查保存位置", "请选择扩展名为 .xlsx 的文件。")
-            return
-        self.output = Path(output)
-        if self.output.suffix.lower() != ".xlsx":
-            messagebox.showerror("检查文件名", "结果文件应以 .xlsx 结尾。")
-            return
+        self.launch(options, Path(output))
+
+    def launch(self, options, output):
         self.stop = threading.Event()
-        options = dict(video=str(self.video), line=(*self.points[0], *self.points[1]), weights=self.weights,
-                       output=output, device=self.device.get().lower(), confidence=confidence, skip_frames=stride,
-                       anchor="foot" if self.anchor.get() == "脚点" else "center", margin=margin, stop=self.stop)
-        self.running = True
-        self.folder.state(["disabled"])
-        self.set_points(self.points)
-        self.action.configure(text="停止检测", style="Stop.TButton")
-        self.status.configure(text="正在加载模型…")
-        threading.Thread(target=analyze, args=(options, self.messages), daemon=True).start()
+        self.output, self.results, self.progress, self.running = output, [], {}, True
+        self.preview = None
+        self.set_counts(0, 0)
+        self.bar["value"] = 0
+        for i in range(len(self.videos)):
+            self.table.item(str(i), values=(self.table.set(str(i), "clip"), "排队", "—","—","—","—"), tags=())
+        self.enable_controls()
+        self.action.configure(text="停止全部任务", style="Stop.TButton")
+        self.parallel = worker_count(len(self.videos), options["workers"], options["device"])
+        self.status.configure(text=f"启动 {self.parallel} 个进程…")
+        self.last_preview = self.last_rotate = 0.
+        self.preview_index = -1
+        options["stop"] = self.stop
+        self.run_report = self.report_settings()
+        threading.Thread(target=_run, args=(options, output, self.run_report, self.messages), daemon=True).start()
         self.root.after(50, self.poll)
 
-    def poll(self):
-        try:
-            kind, *data = self.messages.get_nowait()
-        except Empty:
-            self.root.after(50, self.poll)
-            return
-        if kind == "preview":
-            self.preview, current, total, forward, reverse = data
-            self.set_counts(forward, reverse)
-            if not self.stop.is_set():
-                self.bar["value"] = min(100, current * 100 / total) if total else 0
-                self.status.configure(text=f"{current:,} / {total:,} 帧" if total else f"{current:,} 帧")
-                self.render()
-            self.root.after(50, self.poll)
-            return
+    def on_progress(self, data):
+        i = data["index"]
+        pic = data.pop("preview", None)
+        self.progress[i] = data
+        self.set_counts(*(sum(v[k] for v in self.progress.values()) for k in
+                          ("forward","reverse","male","female","unknown")))
+        state = data["state"]
+        ratio = min(1, data["frame"] / data["frames"]) if data["frames"] else 0
+        text = {"running": f"检测 {ratio:.0%}", "done":"完成", "error":"读取失败"}[state]
+        self.table.item(str(i), values=(self.table.set(str(i), "clip"), text,
+                        data["forward"]+data["reverse"], data["male"], data["female"], data["unknown"]), tags=(state,))
+        fraction = sum(min(1, r["frame"]/r["frames"]) for r in self.progress.values()
+                       if r["state"]=="running" and r["frames"])
+        self.bar["value"] = 100 * (data["completed"]+fraction) / len(self.videos)
+        self.status.configure(text=f"{self.parallel} 个进程    已处理 {data['completed']} / {len(self.videos)}    {data['video']}")
+        now = time.monotonic()
+        if pic is not None and now-self.last_preview >= .10:
+            if self.preview_index != i:
+                if now-self.last_rotate < 2.0 and self.progress.get(self.preview_index, {}).get("state")=="running":
+                    return
+                self.last_rotate = now
+                self.preview_index = i
+            self.last_preview = now
+            self.preview = Image.fromarray(cv2.cvtColor(pic, cv2.COLOR_BGR2RGB))
+            self.title.configure(text=f"实时预览   ·   {data['video']}     {data['frame']:,} / {data['frames']:,} 帧")
+            self.render()
 
+    def poll(self):
+        for _ in range(32):
+            try:
+                kind, data = self.messages.get_nowait()
+            except Empty:
+                break
+            if kind == "progress":
+                self.on_progress(data)
+            elif kind == "results":
+                self.results = data
+                self.status.configure(text="正在汇总各视频和过线明细…")
+            else:
+                self.finish(kind, data)
+                return
+        self.root.after(50, self.poll)
+
+    def finish(self, kind, message):
+        self.running = False
         if self.closing:
             self.root.destroy()
             return
-        self.running = False
-        self.action.configure(text="开始检测", style="Go.TButton")
-        self.set_points(self.points)
-        if kind == "save_error":
-            # Keep the completed counts in memory if Excel locked the file.
-            from flow import write_report
-
-            error = data[1]
-            while messagebox.askretrycancel("无法保存结果", f"{error}\n请关闭已打开的表格，或点击重试另存到其他位置。"):
-                path = filedialog.asksaveasfilename(title="另存客流统计表", defaultextension=".xlsx",
-                                                    filetypes=[("Excel", "*.xlsx")])
-                if not path:
-                    break
-                try:
-                    write_report([data[0]], path)
-                except (OSError, ValueError) as exc:
-                    error = str(exc)
-                    continue
-                self.output = Path(path)
-                kind = "done"
-                break
-            if kind != "done":
-                self.set_counts(data[0]["forward"], data[0]["reverse"])
-                self.status.configure(text="结果未保存")
-                return
+        self.action.configure(text="开始统计并出表", style="Go.TButton")
+        self.preview = None
+        self.fresh = True
+        self.set_title(self.videos.index(self.video))
+        self.render()
+        self.enable_controls()
         if kind == "done":
-            result = data[0]
-            self.set_counts(result["forward"], result["reverse"])
+            bad = sum(bool(r["error"]) for r in self.results)
             self.bar["value"] = 100
-            self.status.configure(text=f"已保存  ·  处理 {result['processed_frames']:,} 帧")
-            self.folder.state(["!disabled"])
-        elif kind == "error":
-            self.status.configure(text="检测失败")
-            messagebox.showerror("检测失败", data[0])
+            self.status.configure(text=f"已出表    成功 {len(self.results)-bad} 段，失败 {bad} 段    ·    {self.output.name}")
+            if bad:
+                messagebox.showwarning("部分视频失败", f"{bad} 段无法处理，原因见表内异常记录。失败项未计入总人数。")
+        elif kind == "cancelled":
+            self.status.configure(text="任务已停止，已保存的报表不受影响。")
         else:
-            self.status.configure(text="检测已停止")
+            self.status.configure(text="报表未保存，可点击复核与修正另存。" if kind == "save_error" else "检测失败")
+            messagebox.showerror("保存失败" if kind == "save_error" else "检测失败", message, parent=self.root)
 
     def open_folder(self):
         folder = str(self.output.parent)
@@ -454,6 +712,8 @@ class App:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     window = tk.Tk()
     App(window)
     window.mainloop()

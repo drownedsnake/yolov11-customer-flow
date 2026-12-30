@@ -1,0 +1,217 @@
+"""End-to-end portable runtime checks on generated fixtures, never user data.
+
+Run with python -s -B windows/smoke_v2.py. Pass --no-gui on headless hosts.
+This checks wiring and file integrity, not detection or classification accuracy.
+"""
+
+import json
+import multiprocessing as mp
+import os
+import sys
+import tempfile
+from contextlib import chdir
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def make_clips(folder):
+    import cv2
+    import numpy as np
+
+    folder.mkdir()
+    paths = []
+    for name, n, width, height in (("门口 2.avi", 7, 192, 192), ("门口 10.avi", 11, 320, 240)):
+        target = folder / name
+        # Use ASCII only for the encoder. Check Unicode paths on actual reads.
+        writer = cv2.VideoWriter("fixture.avi", cv2.VideoWriter_fourcc(*"MJPG"), 5, (width, height))
+        try:
+            assert writer.isOpened(), "MJPG encoding is unavailable"
+            for i in range(n):
+                frame = np.full((height, width, 3), n * 8 + i, np.uint8)
+                x = 12 + 8*i
+                cv2.rectangle(frame, (x, 24), (x+44, 148), (200, 220, 70), -1)
+                writer.write(frame)
+        finally:
+            writer.release()
+        Path("fixture.avi").rename(target)
+        paths.append(target)
+    return paths
+
+
+def exercise_windows(tmp, paths, project):
+    import tkinter as tk
+    from tkinter import messagebox
+    from unittest.mock import patch
+
+    import local_app
+    from attributes_ui import open_attributes
+    from training_ui import Training
+
+    root = tk.Tk()
+    errors = []
+    root.report_callback_exception = lambda kind, value, tb: errors.append(str(value))
+    try:
+        with patch.object(local_app, "ACTIVE_MODEL", tmp / "active-test.json"), patch.object(
+                messagebox, "showerror", side_effect=AssertionError("Unexpected application error dialog")):
+            app = local_app.App(root)
+            root.update()
+            app.load_videos(paths, paths[0].parent)
+            root.update()
+            assert app.videos == paths and app.first.size == (192, 192)
+            app.table.selection_set("1")
+            app.select_row()
+            root.update()
+            assert app.video == paths[1] and app.first.size == (320, 240)
+            app.custom.set(True)
+            app.scope()
+            app.points = [(10, 170), (150, 120), (300, 170)]
+            app.region = [(0, 0), (319, 0), (319, 239), (0, 239)]
+            app.save_gate()
+            assert app.overrides[str(paths[1])] == app.current_gate()
+            window = tk.Toplevel(root)
+            Training(window, lambda p: None, None)
+            root.update()
+            window.destroy()
+            window = open_attributes(root, project)
+            root.update()
+            window.destroy()
+            root.update_idletasks()
+            assert not errors, errors
+    finally:
+        root.destroy()
+    print("Desktop app loaded the clips and both training windows.", flush=True)
+
+
+def train_appearance(tmp, project):
+    import cv2
+    import numpy as np
+    from attributes import TAGS, get_classifier, import_photos, train_attributes, versions
+
+    rng = np.random.default_rng(837)
+    previous = None
+    for step in (1, 2):
+        for label in TAGS:
+            folder = tmp / f"照片 {label}"
+            folder.mkdir(exist_ok=True)
+            count = 5 if step == 1 else 1
+            for i in range(count):
+                pixels = rng.integers(0, 90, (160, 80, 3), dtype=np.uint8)
+                pixels[:, :, int(label == "male")] += 100
+                ok, encoded = cv2.imencode(".png", pixels)
+                assert ok
+                (folder / f"样本-{step}-{i}.png").write_bytes(encoded.tobytes())
+            # The second import includes the earlier photos. They must not duplicate.
+            assert import_photos(project, folder, label) == (count, 0 if step == 1 else 5, 0)
+        model = train_attributes(project, epochs=2, progress=print)
+        meta = json.loads((model.parent / "verified.json").read_text(encoding="utf8"))
+        assert model.is_file() and len(versions(project)) == step
+        assert meta["male"] == meta["female"] == 4 + step
+        if previous:
+            assert previous.is_file() and Path(meta["source"]) == previous
+        predictions = get_classifier(model).predict([pixels, pixels])
+        assert len(predictions) == 2 and all(0 <= score <= 1 for _, score in predictions)
+        previous = model
+    print("Two rounds of appearance training, deduplication, replay and ONNX reload passed.", flush=True)
+    return previous
+
+
+def train_person(paths, project):
+    import numpy as np
+    from detector import get_detector
+    from train_local import train_project
+    from training_state import latest_checkpoint
+    from video_dataset import extract_videos, save_labels
+
+    samples = extract_videos(project, paths, limit=4, suggest=True, progress=print)
+    assert len(samples) == 8
+    for sample in samples:
+        x = 12 + 8*(sample["frame"]-1)
+        save_labels(project, sample["id"], [[x, 24, x+44, 148]], attributes=["unknown"])
+    model = train_project(project, epochs=1, imgsz=192, batch=2, progress=print)
+    assert model.is_file() and model.with_suffix(".pt").is_file()
+    assert latest_checkpoint(project) == model.with_name("person_state.npz")
+    get_detector(model).detect(np.zeros((192, 192, 3), np.uint8), .25)
+    print("Detector training, data-only checkpoint and ONNX reload passed.", flush=True)
+    return model
+
+
+def inspect_batch(tmp, paths, person, appearance):
+    from openpyxl import load_workbook
+
+    from batch_flow import list_videos, run_batch
+    from reporting import write_flow_report
+
+    assert list_videos(paths[0].parent) == paths
+    custom = dict(line=[(10, 170), (150, 120), (300, 170)], reference_size=(320, 240),
+                  roi=[(0, 0), (319, 0), (319, 239), (0, 239)])
+    states = []
+    rows = run_batch(paths, [(0, 110), (100, 70), (191, 110)], reference_size=(192, 192),
+                     roi=[(1, 1), (188, 1), (184, 188), (1, 188)], workers=2,
+                     root=paths[0].parent, start_time=datetime(2026, 12, 30, 23, 59, 59),
+                     progress=lambda info: states.append(info["state"]), weights=person,
+                     attribute_model=appearance, classify=True, overrides={str(paths[1]): custom})
+    assert states.count("done") == 2, [row.get("error") for row in rows]
+    assert [row["video"] for row in rows] == [p.name for p in paths]
+    assert [row["decoded_frames"] for row in rows] == [7, 11]
+    assert rows[1]["line"] == "10,170,150,120,300,170"
+    assert all(row["roi"] and row["male"] + row["female"] + row["unknown"] == row["total_crossings"]
+               for row in rows)
+    # A synthetic clip may contain no automatic detections. Exercise manual
+    # additions through the same ledger that the review window writes.
+    rows[0]["additions"] = [(paths[0].name, "reverse", None, 2, .2, None, None, None, "female", None)]
+    report = write_flow_report(rows, tmp / "客流汇总.xlsx", place="门店", adjust=True, back_direction="reverse")
+    book = load_workbook(report, read_only=True, data_only=True)
+    try:
+        assert book.sheetnames[0] == "汇总"
+        assert {"2026-12-30", "2026-12-31", "视频明细", "过线明细"} <= set(book.sheetnames)
+        detail = list(book["视频明细"].values)
+        assert [record[0] for record in detail[2:]] == [p.name for p in paths]
+        assert detail[2][7] == rows[0]["total_crossings"] + 1
+        assert detail[2][9] == rows[0]["female"] + 1
+        assert any(record[12] == "补录" for record in list(book["过线明细"].values)[2:])
+    finally:
+        book.close()
+    print("Batch processing, per-camera gates, timed events and Excel reload passed.", flush=True)
+
+
+def check(tmp, gui):
+    from unittest.mock import patch
+
+    if (ROOT / "python/tcl").is_dir():
+        os.environ.update(TCL_LIBRARY=str(ROOT / "python/tcl/tcl8.6"),
+                          TK_LIBRARY=str(ROOT / "python/tcl/tk8.6"))
+    os.environ.update(YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false", PIP_NO_INDEX="1",
+                      PYTHONDONTWRITEBYTECODE="1", YOLO_CONFIG_DIR=str(tmp / "settings"),
+                      MPLCONFIGDIR=str(tmp / "mpl"), TORCH_HOME=str(tmp / "torch"))
+    if os.name == "nt":
+        # Import the CPU build before OpenCV. The actual trainers choose
+        # their own isolated runtime in subprocesses.
+        import torch
+        print("Portable PyTorch", torch.__version__)
+    import attributes
+
+    project = tmp / "门店 测试"
+    project.mkdir()
+    with patch.object(attributes, "ACTIVE", tmp / "active-appearance.json"):
+        clips = make_clips(tmp / "测试录像")
+        if gui:
+            exercise_windows(tmp, clips, project)
+        try:
+            appearance = train_appearance(tmp, project)
+            person = train_person(clips, project)
+            inspect_batch(tmp, clips, person, appearance)
+        except Exception:
+            for log in project.rglob("*.log"):
+                print(log.name, log.read_text(encoding="utf8", errors="replace")[-1600:])
+            raise
+
+
+if __name__ == "__main__":
+    mp.freeze_support()
+    with tempfile.TemporaryDirectory() as folder:
+        temp = Path(folder).resolve()
+        with chdir(temp):
+            check(temp, "--no-gui" not in sys.argv)

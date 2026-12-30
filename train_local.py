@@ -149,9 +149,10 @@ def _train_worker(binary, run, options, decision, env, report, stop):
 
 
 def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
-                  include_unreviewed=False, progress=None, stop=None):
+                  include_unreviewed=False, progress=None, stop=None, initial="auto", trusted_digest=None):
     """Run PyTorch in a private process so cancellation releases all memory."""
     from video_dataset import build_dataset
+    from training_state import choose_checkpoint, stage_checkpoint
 
     _cancel(stop)
     if device not in ("auto", "cpu", "cuda"):
@@ -169,9 +170,15 @@ def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
     root.mkdir(exist_ok=True)
     if root.resolve() != root:
         raise ValueError("训练输出目录不能是链接。")
+    checkpoint = choose_checkpoint(project, initial, trusted_digest)
     run = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("%Y%m%d-%H%M%S-"), dir=root))
     report("正在整理本轮训练数据…")
     try:
+        if checkpoint:
+            stage_checkpoint(checkpoint, run)
+            report(f"沿用上轮权重 · {checkpoint['path']}。本轮将重放合并后的全部入选样本。")
+        else:
+            report("使用内置 YOLO26n 行人初始权重。")
         data = build_dataset(project, run / "dataset", include_unreviewed, stop=stop)
     except Exception:
         if not any(run.iterdir()):
@@ -181,7 +188,8 @@ def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
     train_n, val_n = (len(list((data.parent / "images" / part).glob("*.jpg"))) for part in ("train", "val"))
     options = dict(epochs=epochs, imgsz=imgsz, batch=batch, requested_device=device,
                    train_images=train_n,
-                   val_images=val_n, include_unreviewed=include_unreviewed, base_sha256=BASE_HASH)
+                   val_images=val_n, include_unreviewed=include_unreviewed, base_sha256=BASE_HASH,
+                   initial_checkpoint=checkpoint)
     report(f"训练 {train_n} 张，验证 {val_n} 张。正在启动本地训练进程…")
     binary = Path(sys.executable)
     if binary.name.lower() == "pythonw.exe":
@@ -207,6 +215,8 @@ def main():
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--initial", default="auto", help="auto, base or a local Flow26 person_state.npz")
+    parser.add_argument("--trusted-pt-sha256", help="Explicitly approve your own legacy Flow26 best.pt by SHA-256")
     args = parser.parse_args()
     if not (args.prepare or args.videos or args.train):
         parser.error("请指定 --prepare、--videos 或 --train。")
@@ -219,7 +229,8 @@ def main():
         extract_videos(args.project, args.videos, limit=args.limit, progress=print)
     if args.train:
         print(train_project(args.project, args.epochs, args.imgsz, args.batch, args.device,
-                            args.include_unreviewed, progress=print))
+                            args.include_unreviewed, progress=print, initial=args.initial,
+                            trusted_digest=args.trusted_pt_sha256))
 
 
 if __name__ == "__main__":

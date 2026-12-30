@@ -9,3 +9,4 @@ onnx==1.21.0
 torch==2.9.1
 torchvision==0.24.1
 ultralytics==8.4.189
+xlrd==2.0.2

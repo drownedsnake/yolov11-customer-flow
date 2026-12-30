@@ -1,6 +1,7 @@
 """Local video import, person-box review and YOLO training in one Tk window."""
 
 import threading
+from collections import Counter
 import tkinter as tk
 from pathlib import Path
 from queue import Empty, Queue
@@ -11,7 +12,8 @@ from PIL import Image, ImageTk
 from local_app import FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit
 from video_dataset import extract_videos, list_samples, save_labels
 
-AUTO_DEVICE = "内置自动加速，优先用 NVIDIA 显卡，不可用时使用 CPU。"
+AUTO_DEVICE = "行人检测训练 · 优先 NVIDIA，自动切换 CPU"
+TAG_TEXT = {"male": "男", "female": "女", "unknown": "未判定"}
 
 
 def open_training(root, on_ready, weights=None):
@@ -40,9 +42,25 @@ def run_task(task, project, options, stop, events):
             path = train_project(project, **options, progress=log, stop=stop)
             events.put(("model", str(path)))
             return
-        if task == "extract":
+        if task == "attributes":
+            from attributes import train_attributes
+            path = train_attributes(project, progress=log, stop=stop)
+            events.put(("attributes", str(path)))
+            return
+        if task in {"extract", "merge", "folder", "suggest"}:
             try:
-                samples = extract_videos(project, **options, progress=log, stop=stop)
+                if task == "merge":
+                    from dataset_import import import_dataset
+                    fn = import_dataset
+                elif task == "suggest":
+                    from video_dataset import suggest_existing
+                    fn = suggest_existing
+                else:
+                    fn = extract_videos
+                    if task == "folder":
+                        from batch_flow import list_videos
+                        options["videos"] = list_videos(options.pop("folder"), recursive=True)
+                samples = fn(project, **options, progress=log, stop=stop)
             except InterruptedError:
                 log("已停止导入，已保存的样本仍可审核。")
                 samples = list_samples(project)
@@ -65,13 +83,15 @@ class Training:
         self.win, self.on_ready, self.weights = window, on_ready, weights
         self.project = self.image = self.drag = self.task = None
         self.samples, self.boxes, self.history = [], [], []
+        self.tags, self.hints, self.selected = [], [], -1
+        self.checkpoint = None
         self.index = self.reviewed = 0
         self.events = Queue()
         self.closing = False
         self.controls = []
         window.title("客流计数  ·  本地模型训练")
         window.geometry(f"{min(1180, window.winfo_screenwidth()-36)}x{min(760, window.winfo_screenheight()-84)}")
-        window.minsize(800, 520)
+        window.minsize(920, 620)
         window.configure(bg=PAPER)
         window.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -84,7 +104,7 @@ class Training:
         self.settings(window)
         self.editor(window)
         model = Path(weights).name if weights else "Flow26n"
-        self.log(f"预标注模型 · {model}    选择多个视频即可自动抽帧。")
+        self.log(f"预标注模型 · {model}    导入录像或合并往期项目，逐人标注并确认保存。")
         self.refresh()
 
     def button(self, parent, title, command, **kwargs):
@@ -103,27 +123,53 @@ class Training:
         return value
 
     def settings(self, window):
-        panel = ttk.Frame(window)
+        panel = ttk.Frame(window, width=264)
         panel.pack(side="right", fill="y", padx=(0, 16), pady=(0, 14))
-        self.action = ttk.Button(panel, text="开始训练", style="Go.TButton", command=self.toggle)
+        panel.pack_propagate(False)
+        self.action = ttk.Button(panel, text="训练行人检测", style="Go.TButton", command=self.toggle)
         self.action.pack(side="bottom", fill="x")
-        ttk.Label(panel, text="视频采样", font=(FONT, -17, "bold")).pack(anchor="w")
-        ttk.Label(panel, text="自动从片头到片尾均匀抽帧", foreground=MUTED).pack(anchor="w", pady=5)
-        self.limit = self.field(panel, "每段上限（张）", "300")
-        self.button(panel, "导入视频并预标注", self.import_videos).pack(fill="x", pady=(6, 12))
-        ttk.Label(panel, text="训练设置", font=(FONT, -17, "bold")).pack(anchor="w", pady=(0, 4))
-        self.epochs = self.field(panel, "训练轮数", "30")
-        self.imgsz = self.field(panel, "图像尺寸", "640")
-        self.batch = self.field(panel, "批大小", "4")
+        self.attr_action = self.button(panel, "训练男女分类", self.train_attributes)
+        self.attr_action.pack(side="bottom", fill="x", pady=(6, 7))
         self.device_status = tk.StringVar(value=AUTO_DEVICE)
         ttk.Label(panel, textvariable=self.device_status, foreground=MUTED,
-                  wraplength=212).pack(anchor="w", pady=(3, 0))
+                  wraplength=256).pack(side="bottom", anchor="w", pady=(5, 0))
+
+        ttk.Label(panel, text="数据集", font=(FONT, -17, "bold")).pack(anchor="w")
+        self.limit = self.field(panel, "每段抽帧上限（张）", "300")
+        imports = ttk.Frame(panel)
+        imports.pack(fill="x", pady=(3, 5))
+        self.button(imports, "选录像", self.import_videos, width=0).pack(side="left", fill="x", expand=True)
+        self.button(imports, "录像文件夹", lambda: self.import_videos(True),
+                    width=0).pack(side="left", fill="x", expand=True, padx=(5, 0))
+        self.button(panel, "合并往期项目 / YOLO 数据集", self.import_old).pack(fill="x", pady=(0, 9))
+
+        tabs = ttk.Notebook(panel)
+        tabs.pack(fill="both", expand=True)
+        settings, labels = (ttk.Frame(tabs, padding=(8, 7)) for _ in range(2))
+        tabs.add(settings, text=" 行人检测 ")
+        tabs.add(labels, text=" 男女分类 ")
+        self.epochs = self.field(settings, "训练轮数", "30")
+        self.imgsz = self.field(settings, "图像尺寸", "640")
+        self.batch = self.field(settings, "批大小", "4")
+        self.mode = ttk.Combobox(settings, state="readonly", values=(
+            "自动续训本项目", "从初始权重训练", "续训当前检测模型", "选择往期权重…"))
+        self.mode.current(0)
+        self.mode.pack(fill="x", pady=(5, 4))
+        self.mode.bind("<<ComboboxSelected>>", self.select_checkpoint)
+        self.controls.append(self.mode)
         self.include = tk.BooleanVar(value=False)
-        check = ttk.Checkbutton(panel, text="同时使用未审核的预标注", variable=self.include)
-        check.pack(anchor="w", pady=(7, 4))
+        check = ttk.Checkbutton(settings, text="同时使用未审核的行人框", variable=self.include)
+        check.pack(anchor="w", pady=(3, 5))
         self.controls.append(check)
-        ttk.Label(panel, text="默认仅用已确认帧。至少需要 4 张不同画面，其中应包含行人。",
-                  foreground=MUTED, wraplength=212).pack(anchor="w")
+        ttk.Label(settings, text="每轮会回放已合并的历史数据。默认只用已确认的画面，至少 4 张。", foreground=MUTED,
+                  wraplength=225).pack(anchor="w")
+        self.tag_status = tk.StringVar(value="请选择训练项目")
+        ttk.Label(labels, textvariable=self.tag_status, wraplength=225, font=(FONT, -14, "bold")).pack(anchor="w")
+        self.suggest_button = self.button(labels, "为未判定框生成建议", self.suggest_tags)
+        self.suggest_button.pack(fill="x", pady=(8, 4))
+        self.button(labels, "照片导入 / 分类模型管理", self.manage_attributes).pack(fill="x", pady=4)
+        ttk.Label(labels, text="按外观标注。选中行人后点男或女，无法判断时保留未判定。建议仅在采纳并保存后参与训练。男女各至少 4 张，未判定不参与。",
+                  wraplength=224, foreground=MUTED).pack(anchor="w", pady=(5, 0))
 
     def editor(self, window):
         left = ttk.Frame(window)
@@ -158,14 +204,29 @@ class Training:
                                  width=0)
             button.pack(side="left", expand=True, fill="x", padx=(0 if not i else 4, 0))
             self.buttons.append(button)
-        ttk.Label(left, text="左键拖框 · 右键删框 · Ctrl+Z 撤销 · ← → 切帧 · 回车确认（空帧也可确认）",
-                  foreground=MUTED, font=(FONT, -13)).pack(side="bottom", pady=7, anchor="w")
+        ttk.Label(left, text="单击选人 · Tab 换人 · 左键拖框 · 右键删框 · 回车保存 · ← → 切帧",
+                  foreground=MUTED, font=(FONT, -13)).pack(side="bottom", pady=5, anchor="w")
+        labels = ttk.Frame(left)
+        labels.pack(side="bottom", fill="x", pady=(6, 0))
+        self.selection = tk.StringVar(value="单击选择行人")
+        ttk.Label(labels, textvariable=self.selection, foreground=INK, width=18).pack(side="left")
+        self.tag_buttons = []
+        for n, tag in enumerate(TAG_TEXT, 1):
+            button = self.button(labels, f"{TAG_TEXT[tag]}  {n}", lambda t=tag: self.set_tag(t),
+                                 style="Review.TButton", width=0)
+            button.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            self.tag_buttons.append(button)
+        self.accept = self.button(labels, "采纳本帧建议", self.accept_hints, style="Review.TButton", width=0)
+        self.accept.pack(side="right")
         self.canvas = tk.Canvas(left, width=1, height=1, highlightthickness=0, bg="#0d1625")
         self.canvas.pack(fill="both", expand=True)
         for event, fn in (("<Configure>", self.draw), ("<Button-1>", self.press),
                           ("<B1-Motion>", self.motion), ("<ButtonRelease-1>", self.release),
                           ("<Button-3>", self.remove)):
             self.canvas.bind(event, fn)
+        self.canvas.bind("<Tab>", self.cycle)
+        for i, button in enumerate(self.tag_buttons, 1):
+            self.canvas.bind(str(i), lambda event, b=button: b.invoke())
         for key, button in zip(("Left", "Right", "u", "Control-z", "Delete", "Return"), self.buttons):
             self.canvas.bind(f"<{key}>", lambda event, b=button: b.invoke())
 
@@ -174,12 +235,12 @@ class Training:
         if not message:
             return
         # Keep the worker's actual choice visible as the epoch log scrolls.
-        if self.task == "train" and message.startswith("训练设备 · "):
+        if self.task in ("train", "attributes") and message.startswith("训练设备 · "):
             self.device_status.set(" · ".join(message.split(" · ", 2)[:2]))
         at_end = self.output.yview()[1] >= 0.999
         self.output.configure(state="normal")
         self.output.insert("end", message + "\n")
-        if self.task == "extract":
+        if self.task in {"folder", "extract", "merge", "suggest"}:
             self.output.delete("1.0", "end-400lines linestart")
         if at_end:
             self.output.see("end")
@@ -195,7 +256,18 @@ class Training:
             for button, enabled in zip(self.buttons, ready):
                 if not enabled:
                     button.state(["disabled"])
-        self.action.configure(text="停止任务" if busy else "开始训练",
+        if busy or self.selected < 0:
+            for button in self.tag_buttons:
+                button.state(["disabled"])
+        self.selection.set(f"已选 #{self.selected+1} · {TAG_TEXT[self.tags[self.selected]]}"
+                           if self.selected >= 0 else "单击选择行人")
+        if busy or not any(h != "unknown" and t == "unknown" for h, t in zip(self.hints, self.tags)):
+            self.accept.state(["disabled"])
+        if busy or not count:
+            self.suggest_button.state(["disabled"])
+        if busy or not self.project:
+            self.attr_action.state(["disabled"])
+        self.action.configure(text="停止任务" if busy else "训练行人检测",
                               style="Stop.TButton" if busy else "Go.TButton")
         self.action.state(["!disabled" if busy or count else "disabled"])
         self.counter.configure(text=f"已确认 {self.reviewed} / {count}")
@@ -209,7 +281,40 @@ class Training:
 
     @property
     def dirty(self):
-        return bool(self.image and self.boxes != self.samples[self.index]["boxes"])
+        if not self.image:
+            return False
+        sample = self.samples[self.index]
+        return (self.boxes != sample["boxes"] or self.tags != sample["attributes"]
+                or self.hints != sample["attribute_hints"])
+
+    def update_tag_stats(self):
+        counts = Counter(tag for s in self.samples if s["reviewed"] for tag in s["attributes"])
+        self.tag_status.set(f"已确认 · 男 {counts['male']}    女 {counts['female']}    未判定 {counts['unknown']}")
+
+    def select_box(self, index):
+        if not self.task:
+            self.selected = index
+            self.refresh()
+            self.draw()
+            self.canvas.focus_set()
+
+    def cycle(self, event=None):
+        if self.boxes:
+            self.select_box((self.selected + 1) % len(self.boxes))
+        return "break"
+
+    def set_tag(self, tag):
+        i = self.selected
+        if self.task or i < 0:
+            return
+        tags, hints = self.tags.copy(), self.hints.copy()
+        tags[i], hints[i] = tag, "unknown"
+        self.edit(self.boxes, tags, hints, i)
+        self.cycle()
+
+    def accept_hints(self):
+        tags = [hint if label == "unknown" else label for label, hint in zip(self.tags, self.hints)]
+        self.edit(self.boxes, tags, ["unknown"] * len(tags), self.selected)
 
     def may_leave(self):
         if not self.dirty:
@@ -225,12 +330,15 @@ class Training:
 
     def show(self, index):
         self.index, self.image, self.history, self.boxes = index, None, [], []
+        self.tags, self.hints, self.selected = [], [], -1
         if self.samples:
             sample = self.samples[index]
             try:
                 with Image.open(sample["image"]) as image:
                     self.image = image.convert("RGB")
                 self.boxes = list(sample["boxes"])
+                self.tags, self.hints = list(sample["attributes"]), list(sample["attribute_hints"])
+                self.selected = 0 if self.boxes else -1
             except OSError as exc:
                 self.log(f"样本读取失败 · {exc}")
         self.refresh()
@@ -254,12 +362,13 @@ class Training:
     def save(self):
         sample = self.samples[self.index]
         try:
-            save_labels(self.project, sample["id"], self.boxes)
+            saved = save_labels(self.project, sample["id"], self.boxes, self.tags, self.hints)
         except Exception as exc:
             messagebox.showerror("未能保存标注", str(exc), parent=self.win)
             return False
         self.reviewed += int(not sample["reviewed"])
-        sample.update(boxes=list(self.boxes), reviewed=True)
+        sample.update(saved)
+        self.update_tag_stats()
         self.history.clear()
         self.refresh()
         self.draw()
@@ -287,8 +396,19 @@ class Training:
         self.photo = ImageTk.PhotoImage(self.image.resize((width, height), Image.Resampling.BILINEAR))
         c.create_image(x, y, image=self.photo, anchor="nw")
         color = GREEN if self.samples[self.index]["reviewed"] and not self.dirty else ORANGE
-        for a, b, d, e in self.boxes:
-            c.create_rectangle(*self.screen(a, b), *self.screen(d, e), outline=color, width=2)
+        for i in sorted(range(len(self.boxes)), key=lambda n: n == self.selected):
+            a, b, d, e = self.boxes[i]
+            l, top = self.screen(a, b)
+            chosen = self.selected == i
+            edge = "#ffffff" if chosen else color
+            c.create_rectangle(l, top, *self.screen(d, e), outline=edge, width=3 if chosen else 2)
+            label = TAG_TEXT[self.tags[i]]
+            if self.tags[i] == "unknown":
+                label = "建议" + TAG_TEXT[self.hints[i]] if self.hints[i] != "unknown" else "?"
+            text = c.create_text(min(l+2, max(0, w-78)), max(1, top-19), anchor="nw",
+                                 text=f"#{i+1} {label}", font=(FONT, -12, "bold"), fill=INK)
+            c.create_rectangle(*c.bbox(text), fill=edge, outline=edge)
+            c.tag_raise(text)
 
     def screen(self, px, py):
         x, y, w, h = self.rect
@@ -313,37 +433,41 @@ class Training:
             self.canvas.create_rectangle(*self.screen(*self.drag), *self.screen(*self.point(event, True)),
                                          tags="draft", outline="white", dash=(5, 3), width=2)
 
+    def hit(self, x, y):
+        hits = [((r-l)*(b-t), i) for i, (l, t, r, b) in enumerate(self.boxes) if l <= x <= r and t <= y <= b]
+        return min(hits)[1] if hits else -1
+
     def release(self, event):
-        if self.drag:
+        if self.drag is not None:
             x, y = self.drag
             a, b = self.point(event, True)
             self.drag = None
             self.canvas.delete("draft")
-            if min(abs(x-a), abs(y-b)) >= 2:
-                self.edit(self.boxes + [[min(x, a), min(y, b), max(x, a), max(y, b)]])
+            if min(abs(event.x-self.screen(x, y)[0]), abs(event.y-self.screen(x, y)[1])) < 4:
+                self.select_box(self.hit(x, y))
+            elif min(abs(x-a), abs(y-b)) >= 2:
+                self.edit(self.boxes + [[min(x, a), min(y, b), max(x, a), max(y, b)]],
+                          self.tags + ["unknown"], self.hints + ["unknown"], len(self.boxes))
 
     def remove(self, event):
         point = self.point(event)
         if point:
-            x, y = point
-            hits = [((r-l)*(b-t), i) for i, (l, t, r, b) in enumerate(self.boxes) if l <= x <= r and t <= y <= b]
-            if hits:
-                _, index = min(hits)
-                self.edit(self.boxes[:index] + self.boxes[index+1:])
+            index = self.hit(*point)
+            if index >= 0:
+                def without(values):
+                    return values[:index] + values[index+1:]
+                self.edit(without(self.boxes), without(self.tags), without(self.hints),
+                          min(index, len(self.boxes)-2))
 
-    def edit(self, boxes):
-        self.history.append(self.boxes)
-        self.boxes = boxes
-        self.refresh()
-        self.draw()
-        self.canvas.focus_set()
+    def edit(self, boxes, tags=None, hints=None, selected=-1):
+        self.history.append((self.boxes, self.tags, self.hints, self.selected))
+        self.boxes, self.tags, self.hints = boxes, tags or [], hints or []
+        self.select_box(selected)
 
     def undo(self):
         if self.history:
-            self.boxes = self.history.pop()
-            self.refresh()
-            self.draw()
-            self.canvas.focus_set()
+            self.boxes, self.tags, self.hints, previous = self.history.pop()
+            self.select_box(previous)
 
     def folder(self):
         return filedialog.askdirectory(parent=self.win, title="选择独立训练目录，可新建或打开已有项目",
@@ -354,7 +478,7 @@ class Training:
         if path and self.may_leave():
             self.start("open", path)
 
-    def import_videos(self):
+    def import_videos(self, all_files=False):
         try:
             limit = int(self.limit.get())
             if limit < 1:
@@ -365,10 +489,85 @@ class Training:
         path = self.project or self.folder()
         if not path:
             return
+        if all_files:
+            source = filedialog.askdirectory(parent=self.win, title="导入目录和子目录下的所有录像")
+            if source and self.may_leave():
+                self.start("folder", path, folder=source, limit=limit, weights=self.weights, suggest=True)
+            return
         videos = filedialog.askopenfilenames(parent=self.win, title="选择一个或多个视频",
                                              filetypes=[("视频", "*.mp4 *.mkv *.mov *.avi *.m4v"), ("所有文件", "*.*")])
         if videos and self.may_leave():
-            self.start("extract", path, videos=videos, interval=None, limit=limit, weights=self.weights)
+            self.start("extract", path, videos=videos, interval=None, limit=limit, weights=self.weights, suggest=True)
+
+    def import_old(self):
+        path = self.project or self.folder()
+        if not path:
+            return
+        src = filedialog.askdirectory(parent=self.win, title="选择往期 Flow26 项目或含 data.yaml 的 YOLO 数据集")
+        if not src or not self.may_leave():
+            return
+        if not ((Path(src) / "samples").is_dir() or Path(src).name == "samples"):
+            if not messagebox.askyesno(
+                    "导入 YOLO 检测框", "此数据集已有对应的人工标注吗？导入的标注会视为已审核，"
+                    "空标注视为无人。缺少标签文件的图片会跳过。", parent=self.win, default="no"):
+                return
+        self.start("merge", path, source=src)
+
+    def suggest_tags(self):
+        if self.project and self.may_leave():
+            self.start("suggest", self.project)
+
+    def manage_attributes(self):
+        if self.may_leave():
+            from attributes_ui import open_attributes
+            open_attributes(self.win, self.project)
+
+    def train_attributes(self):
+        if not self.project:
+            messagebox.showinfo("请选择项目", "请先打开含男女标注的训练项目。", parent=self.win)
+        elif self.may_leave():
+            self.start("attributes", self.project)
+
+    def select_checkpoint(self, event=None):
+        if self.mode.current() != 3:
+            return
+        file = filedialog.askopenfilename(parent=self.win, title="选择 Flow26 已保存的权重",
+                                          initialdir=self.project or str(Path.home()),
+                                          filetypes=[("行人模型", "*.npz *.pt")])
+        if file:
+            self.checkpoint = Path(file)
+            self.log(f"将从所选权重继续训练 · {file}")
+        else:
+            self.mode.current(0)
+
+    def initial_model(self):
+        from training_state import digest, latest_checkpoint
+
+        choice = self.mode.current()
+        if choice == 1:
+            return "base", None
+        if choice == 0:
+            selected = latest_checkpoint(self.project)
+            if not selected:
+                return "base", None
+        elif choice == 2:
+            if not self.weights:
+                return "base", None
+            onnx = Path(self.weights)
+            state = onnx.with_name("person_state.npz")
+            selected = state if onnx.name == "best.onnx" and state.is_file() else onnx.with_suffix(".pt")
+        else:
+            selected = self.checkpoint
+        if not selected or not selected.is_file():
+            raise ValueError("只有 ONNX 无法继续训练。请选同一版本的 person_state.npz 或自己训练的 best.pt。")
+        if selected.suffix.lower() == ".pt":
+            if not messagebox.askyesno(
+                    "确认旧权重来源", f"只加载自己训练并妥善保存的 Flow26 行人模型。来源不明的 .pt 可能执行代码。\n"
+                    f"{selected}\n\n这是你自己生成的权重，确认继续吗？",
+                    parent=self.win, default="no"):
+                return None, None
+            return str(selected), digest(selected)
+        return str(selected), None
 
     def toggle(self):
         if self.task:
@@ -395,16 +594,24 @@ class Training:
             parent=self.win, default="no"
         ):
             return
-        self.start("train", self.project, epochs=epochs, imgsz=imgsz, batch=batch,
-                   device="auto", include_unreviewed=include)
+        try:
+            initial, trusted = self.initial_model()
+        except Exception as exc:
+            messagebox.showerror("检查续训权重", str(exc), parent=self.win)
+            return
+        if initial is not None:
+            self.start("train", self.project, epochs=epochs, imgsz=imgsz, batch=batch, initial=initial,
+                       trusted_digest=trusted, device="auto", include_unreviewed=include)
 
     def start(self, task, project, **options):
         self.task, self.target, self.stop = task, project, threading.Event()
         self.drag = None
-        self.device_status.set(AUTO_DEVICE)
+        self.device_status.set("男女分类 · 使用已确认标注" if task == "attributes" else AUTO_DEVICE)
         self.output.see("end")
         self.refresh()
-        self.log({"train": "正在准备训练…", "extract": "正在导入视频…", "open": "正在读取项目…"}[task])
+        self.log({"train": "正在准备训练…", "extract": "正在导入视频…", "open": "正在读取项目…",
+                  "merge": "正在核对、合并历史数据…", "folder": "正在读取录像目录…",
+                  "suggest": "正在生成男女建议…", "attributes": "正在训练男女分类器…"}[task])
         threading.Thread(target=run_task, args=(task, project, options, self.stop, self.events),
                          daemon=True).start()
         self.win.after(50, self.poll)
@@ -420,7 +627,11 @@ class Training:
                 continue
             if kind == "samples":
                 if not self.closing and not (self.task == "open" and self.stop.is_set()):
+                    if self.project != self.target:
+                        self.mode.current(0)
+                        self.checkpoint = None
                     self.project, self.samples = self.target, data
+                    self.update_tag_stats()
                     self.path.set(self.project)
                     self.include.set(False)
                     self.reviewed = sum(s["reviewed"] for s in self.samples)
@@ -436,6 +647,12 @@ class Training:
             if kind == "error":
                 self.log(data)
                 messagebox.showerror("任务失败", data, parent=self.win)
+            elif kind == "attributes":
+                from attributes import active_model
+                state = ("已启用新模型。" if active_model() == Path(data) else
+                         "验证结果未改善，已保留原模型。新版本仍可在模型管理中查看。")
+                self.log(f"男女分类模型已保存 · {state} {data}")
+                messagebox.showinfo("训练完成", f"{state}\n{data}", parent=self.win)
             elif kind == "model":
                 if self.stop.is_set():
                     self.log(f"训练已结束，保留当前模型。新模型位于 {data}")
@@ -446,7 +663,10 @@ class Training:
                     messagebox.showerror("已保存模型，自动启用失败", f"{data}\n{exc}", parent=self.win)
                     return
                 messagebox.showinfo("训练完成", f"已启用新模型，可直接进行客流检测。\n{data}", parent=self.win)
-                self.destroy()
+                self.weights = data
+                self.mode.current(0)
+                self.checkpoint = None
+                self.log(f"已切换行人模型 · {data}")
             elif data:
                 self.log(data)
             return

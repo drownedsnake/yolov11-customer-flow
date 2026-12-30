@@ -52,7 +52,7 @@ def build():
         for file in folder.rglob("*.lib"):
             file.unlink()
     os.environ.update(TCL_LIBRARY=str(PY / "tcl/tcl8.6"), TK_LIBRARY=str(PY / "tcl/tk8.6"))
-    for cmd in (["train_local.py", "--prepare"], ["prepare_model.py"]):
+    for cmd in (["train_local.py", "--prepare"], ["prepare_model.py"], ["prepare_attributes.py"]):
         for attempt in range(3):
             try:
                 run(EXE, "-s", *cmd, cwd=APP)

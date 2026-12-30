@@ -1,23 +1,25 @@
-name: Windows offline training package
+name: Flow26 Windows release
 on:
   workflow_dispatch:
   push:
     branches: [codex/local-yolo26]
-    paths:
-      - '.github/workflows/windows-portable.yml'
-      - 'windows/build_portable.py'
-      - 'windows/windows-cpu-lock.txt'
+    paths: ['.github/workflows/windows-portable.yml']
 permissions:
   contents: read
+env:
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PIP_NO_CACHE_DIR: '1'
 jobs:
   package:
     runs-on: windows-latest
-    timeout-minutes: 40
-    env:
-      PYTHONUTF8: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
-      PIP_DISABLE_PIP_VERSION_CHECK: '1'
-      PIP_NO_CACHE_DIR: '1'
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    outputs:
+      setup_hash: ${{ steps.setup.outputs.setup_hash }}
+      published: ${{ steps.release.outcome }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -26,15 +28,52 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Build and verify the two isolated training environments
+      - name: Build both training runtimes and prepare all three models
         run: python windows/build_portable.py
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Flow26-GPU-Windows-x64
-          path: dist/
-          if-no-files-found: error
-          compression-level: 5
-          retention-days: 14
-      - name: Exercise portable GUI, video decoding, offline training and ONNX reload
-        working-directory: dist/Flow26
-        run: .\python\python.exe -s -B windows\smoke_portable.py
+      - name: Package Windows payload
+        working-directory: dist
+        run: 7z.exe a -tzip -mx=3 -mmt=2 -bso0 "..\Flow26-Windows-x64.zip" Flow26
+      - name: Compile installer and generate verified volumes
+        id: setup
+        run: python windows/pack_release.py
+      - name: Install from offline volumes
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Flow26 Test'
+          $process = Start-Process -FilePath .\uploads\Flow26-Setup.exe -ArgumentList @('/test', ('"' + $dest + '"')) -Wait -PassThru
+          if (Test-Path "$dest.log") { Get-Content "$dest.log" | Select-Object -Last 5 }
+          if ($process.ExitCode -ne 0 -or !(Test-Path "$dest\Flow26.exe")) { throw "Installation failed" }
+      - name: Exercise desktop, incremental training, dual workers, Excel export and reload
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'Flow26 Test')
+          .\python\python.exe -s -B windows\smoke_v2.py
+      - name: Publish complete verified assets to GitHub Releases
+        id: release
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Release Flow26 2.0 for Windows' && github.repository == 'drownedsnake/yolov11-customer-flow'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -u windows/publish_release.py
+  online:
+    needs: package
+    if: needs.package.outputs.published == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download the published installer and install from the public Release
+        env:
+          EXPECTED_HASH: ${{ needs.package.outputs.setup_hash }}
+        run: |
+          curl.exe -fsSL --retry 5 --retry-all-errors "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/Flow26-Setup.exe" -o Flow26-Setup.exe
+          if ($LASTEXITCODE -or !(Test-Path Flow26-Setup.exe)) { throw 'Download failed' }
+          if ((Get-FileHash .\Flow26-Setup.exe -Algorithm SHA256).Hash -ne $env:EXPECTED_HASH) { throw 'Setup hash mismatch' }
+          $dest = Join-Path $env:RUNNER_TEMP 'Flow26'
+          $process = Start-Process -FilePath .\Flow26-Setup.exe -ArgumentList @('/test', ('"' + $dest + '"')) -Wait -PassThru
+          if (Test-Path "$dest.log") { Get-Content "$dest.log" | Select-Object -Last 8 }
+          if ($process.ExitCode -ne 0 -or !(Test-Path "$dest\Flow26.exe")) { throw "Installation failed" }
+          $app = Start-Process -FilePath "$dest\Flow26.exe" -PassThru
+          for ($i=0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 1
+            $w = Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dest\python\pythonw.exe" -and $_.MainWindowTitle -like '*Flow26*' }
+            if ($w) { Write-Host $w.MainWindowTitle; $w.CloseMainWindow(); break }
+            if ($app.HasExited) { break }
+          }
+          if (!$w -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw "Desktop launch or close failed" }

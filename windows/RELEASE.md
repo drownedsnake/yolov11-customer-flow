@@ -1,29 +1,22 @@
-### Windows 10 / 11 x64 完整离线包
+## Flow26 2.0 · Windows 10 / 11 x64
 
-**[下载一键获取工具 Download-Flow26.cmd](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v1.0.0/Download-Flow26.cmd)**
+**[下载图形安装程序 Flow26-Setup.exe](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/Flow26-Setup.exe)**
 
-把脚本放在有写入权限的空文件夹中，双击运行。它从本页下载两卷，合并并校验原始 ZIP。完整解压 `Flow26-GPU-Windows-x64.zip` 后，双击 `Flow26\Flow26.exe`。建议准备至少 15 GB 可用空间，另留视频和训练数据空间。
+双击安装程序，它会从本页自动下载两卷、校验完整包并创建桌面快捷方式。预留 15 GB 空间，视频和项目另计。安装后双击桌面 Flow26 即可离线使用。已有 1.0 用户请保留原项目目录，安装到新目录，再从「视频训练」打开旧项目。
 
-也可以手动下载下方两卷，和脚本放到同一文件夹再运行。需要转到离线电脑时，只需复制合并完成的 ZIP。GitHub 自动生成的 Source code 文件只含源码。
+如果目标电脑不能联网，把安装程序和以下两卷放进同一目录，再运行安装程序。GitHub 下方 Source code 仅供开发。
 
-- [第 1 卷 · Flow26-GPU-Windows-x64.zip.001](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v1.0.0/Flow26-GPU-Windows-x64.zip.001)
-- [第 2 卷 · Flow26-GPU-Windows-x64.zip.002](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v1.0.0/Flow26-GPU-Windows-x64.zip.002)
-- [文件校验表 SHA256SUMS.txt](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v1.0.0/SHA256SUMS.txt)
+- [完整包第 1 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/Flow26-Windows-x64.zip.001)
+- [完整包第 2 卷](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/Flow26-Windows-x64.zip.002)
+- [SHA-256 校验值](https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/SHA256SUMS.txt)
 
-如需手动合并，在两卷所在文件夹打开命令提示符（cmd.exe），执行以下命令。
+## 从文件夹到报表
 
-```bat
-copy /b Flow26-GPU-Windows-x64.zip.001+Flow26-GPU-Windows-x64.zip.002 Flow26-GPU-Windows-x64.zip
-certutil -hashfile Flow26-GPU-Windows-x64.zip SHA256
-```
+1. 选择录像文件夹，按需包含子目录。每段按实际时长解码。双击队列切换预览，不同机位可单独设置。
+2. 沿门槛依次点出折线，切换「有效区」圈出通道。默认用脚点判断，按绿色箭头确认方向。进程数填 0 自动分配。
+3. 在「出表」设置地点、日期和需要的方向映射。只有连续录像才适合按首段起始时间累加。点击「开始统计并出表」生成 Excel。可回看、修正、补录并另存，也可合并旧表。
+4. 「视频训练」能导入历史项目、YOLO 标注和不同长度录像。确认行人框和逐人类别。「男女模型」也能按类别导入单人全身照。保留同一项目即可继续使用新旧样本训练、查看版本。
 
-完整包大小为 3,193,175,095 字节。原包 SHA-256 为 `75d795f3391cf6c9162889ee4a0bb3072cc324b237d3fa1d6b8489bdde7b3800`。
+统计的是过线人次。同一人再次过线或出现在相互重叠的录像中会重复计数。内置 Intel 行人属性模型按多帧外观估计男、女，无法确定真实身份或性别。低置信度保留在未判定和总数中。建议先用未参与训练的门店录像人工抽查。
 
-### 训练和使用
-
-- 内置 Python 3.12、PyTorch 2.9.1 CPU 和 CUDA 12.8 运行库、cuDNN、torchvision、YOLO26n 训练初始权重和 ONNX 行人检测模型。
-- 导入不同片长的本地录像，自动从头到尾抽帧。复核行人框后点「开始训练」，完成后可直接使用新模型进行双向客流计数并导出 Excel。
-- 训练时优先使用通过试算的 NVIDIA 显卡。需要系统已有可用驱动。无可用显卡时自动用 CPU。预标注和客流计数使用 CPU。
-- Windows 无显卡环境已通过训练、导出和重载测试。CUDA 库已验证加载，未在实体 NVIDIA 显卡上实训。
-
-[构建和测试记录](https://github.com/drownedsnake/yolov11-customer-flow/actions/runs/51888904378) · [源码版本](https://github.com/drownedsnake/yolov11-customer-flow/tree/d699d3f17b51ffd6c3aaee12a044a553e60869b9)
+内置 Python 3.12、YOLO26n、ONNX、PyTorch 2.9.1 CPU 和 CUDA 12.8 运行库。训练自动试用 NVIDIA 显卡，需系统已有兼容驱动，无可用显卡则用 CPU。预标注、特征提取和批量推理走 CPU。构建验证覆盖 Windows CPU 训练、CUDA 库加载、离线安装、多进程与 Excel 回读，未使用实体 NVIDIA 卡。程序未进行商业代码签名。

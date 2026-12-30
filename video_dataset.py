@@ -62,6 +62,64 @@ def _boxes(boxes, width, height):
     return result
 
 
+CLASSES = {"male", "female", "unknown"}
+
+
+def _labels(values, size):
+    if values is None:
+        return ["unknown"] * size
+    if not isinstance(values, (list, tuple)) or len(values) != size or any(
+            not isinstance(v, str) or v not in CLASSES for v in values):
+        raise ValueError("每个行人框需要对应一项标注（男、女或未判定）。")
+    return list(values)
+
+
+def attribute_suggestions(image, boxes, classifier):
+    """Keep automatic estimates separate from the human-reviewed training labels."""
+    hints = ["unknown"] * len(boxes)
+    if classifier is None or not boxes:
+        return hints
+    crops, indices = [], []
+    for i, (x1, y1, x2, y2) in enumerate(boxes):
+        crop = image[math.floor(y1):math.ceil(y2), math.floor(x1):math.ceil(x2)]
+        if crop.size:
+            crops.append(crop)
+            indices.append(i)
+    for start in range(0, len(crops), 32):
+        batch = crops[start:start+32]
+        results = classifier.predict(batch)
+        for i, (value, score) in zip(indices[start:start+32], results, strict=True):
+            if value in CLASSES and 0.7 <= float(score) <= 1:
+                hints[i] = value
+    return hints
+
+
+def suggest_existing(project, progress=None, stop=None):
+    """Annotate unassigned boxes, including old v1 projects. Never overwrite manual work."""
+    from attributes import get_classifier
+
+    report = progress or (lambda message: None)
+    folder = _folder(project)
+    classifier = get_classifier(None)
+    if classifier is None:
+        raise ValueError("请先启用男女分类模型。")
+    rows = list_samples(project)
+    for n, r in enumerate(rows, 1):
+        _check(stop)
+        if "unknown" not in r["attributes"]:
+            continue
+        image = cv2.imdecode(np.fromfile(r["image"], dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None or image.shape[:2] != (r["height"], r["width"]):
+            raise ValueError(f"无法读取原图：{r['id']}")
+        hints = attribute_suggestions(image, r["boxes"], classifier)
+        r["attribute_hints"] = [h if t == "unknown" else "unknown" for h, t in zip(hints, r["attributes"])]
+        _write(folder / (r["id"] + ".json"), r)
+        if n % 10 == 0:
+            report(f"正在生成男女预标注 · {n}/{len(rows)}")
+    report("预标注仅作建议，采纳后确认保存才会进入训练。")
+    return rows
+
+
 def _write(path, record):
     data = {k: v for k, v in record.items() if k != "image"}
     _atomic(path, json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
@@ -79,6 +137,10 @@ def _read(folder, sample_id):
             or not all(type(record[k]) is int and record[k] > 0 for k in ("width", "height"))):
         raise ValueError(f"样本信息无效：{sample_id}")
     record["boxes"] = _boxes(record["boxes"], record["width"], record["height"])
+    if not isinstance(record.get("video"), str):
+        raise ValueError(f"样本来源无效：{sample_id}")
+    for field in ("attributes", "attribute_hints"):
+        record[field] = _labels(record.get(field), len(record["boxes"]))
     record["image"] = str(image)
     return record
 
@@ -95,11 +157,15 @@ def list_samples(project):
     return sorted(records, key=lambda r: (r["video"], r["id"].split("_")[0], r["frame"]))
 
 
-def save_labels(project, sample_id, boxes):
+def save_labels(project, sample_id, boxes, attributes=None, hints=None):
     """An empty reviewed annotation explicitly means a negative example."""
     folder = _folder(project)
     record = _read(folder, sample_id)
-    record["boxes"] = _boxes(boxes, record["width"], record["height"])
+    boxes = _boxes(boxes, record["width"], record["height"])
+    # A caller updating just the geometry must never transfer a tag to a different person.
+    old = {tuple(b): label for b, label in zip(record["boxes"], record["attributes"])}
+    tags = [old.get(tuple(b), "unknown") for b in boxes] if attributes is None else attributes
+    record.update(boxes=boxes, attributes=_labels(tags, len(boxes)), attribute_hints=_labels(hints, len(boxes)))
     record["reviewed"] = True
     _write(folder / f"{sample_id}.json", record)
     return record
@@ -132,7 +198,7 @@ def _auto_frames(path, limit, report, stop):
 
 
 def extract_videos(project, videos, interval=None, limit=300, confidence=0.35,
-                   weights=None, progress=None, stop=None):
+                   weights=None, progress=None, stop=None, suggest=False):
     """Default to full-clip sampling. A positive interval sets a fixed step in seconds."""
     if interval is not None and (not math.isfinite(interval) or interval < 0):
         raise ValueError("抽帧间隔应为 0（自动）或正数。")
@@ -147,7 +213,13 @@ def extract_videos(project, videos, interval=None, limit=300, confidence=0.35,
     folder = _folder(project)
     folder.mkdir(parents=True, exist_ok=True)
     report = progress or (lambda message: None)
-    model = None
+    model = classifier = None
+    if suggest:
+        try:
+            from attributes import get_classifier
+            classifier = get_classifier(None)
+        except Exception as exc:
+            report(f"男女预标注不可用，仍可手动标注 · {exc}")
     for video in videos:
         _check(stop)
         path = Path(video).resolve()
@@ -185,13 +257,18 @@ def extract_videos(project, videos, interval=None, limit=300, confidence=0.35,
                 predictions = model.detect(frame, confidence)
                 h, w = frame.shape[:2]
                 boxes = _boxes((row[:4] for row in predictions), w, h)
+                try:
+                    hints = attribute_suggestions(frame, boxes, classifier)
+                except Exception as exc:
+                    report(f"男女预标注失败，本次改用手动标注 · {exc}")
+                    classifier, hints = None, None
                 ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 if not ok:
                     raise ValueError("无法保存视频帧。")
                 _check(stop)
                 _atomic(folder / f"{key}.jpg", encoded.tobytes())
                 _write(label, dict(id=key, video=path.name, frame=index, width=w, height=h,
-                                   boxes=boxes, reviewed=False))
+                                   boxes=boxes, reviewed=False, attribute_hints=hints))
                 added += 1
                 report(f"{path.name} · 第 {index} 帧，预标注 {len(boxes)} 人")
             if not count:
@@ -225,6 +302,20 @@ def _split(records):
                 choices.append((not n, abs(len(group) - target), key))
         held = min(choices)[2]
         val = groups.pop(held)
+        # Imported YOLO photos each form an independent group. Reserve a
+        # representative holdout even when hundreds of groups have one image.
+        remaining = positives - sum(bool(r["boxes"]) for r in val)
+        for key in sorted(groups, key=lambda k: (-len(groups[k]), k)):
+            gap = target - len(val)
+            if gap <= 0:
+                break
+            group = groups[key]
+            if abs(gap - len(group)) >= gap:
+                continue
+            n = sum(bool(r["boxes"]) for r in group)
+            if n < remaining:
+                remaining -= n
+                val.extend(groups.pop(key))
         return [r for group in groups.values() for r in group], val
 
     ordered = sorted(records, key=lambda r: r["frame"])

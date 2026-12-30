@@ -12,21 +12,105 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from crossing import CrossingCounter
+from crossing import CrossingCounter, GateCounter, points, validate_gate
 from detector import DEFAULT_MODEL, get_detector
 from tracking import PeopleTracker
 
 
-def draw(frame, line, observations):
+def scale_gate(line, roi, reference_size, width, height):
+    gate, area = validate_gate(line, roi)
+    rw, rh = reference_size if reference_size is not None else (width, height)
+    if min(width, height, rw, rh) < 2:
+        raise ValueError("画面尺寸无效。")
+    if not all(0 <= x < rw and 0 <= y < rh for x, y in gate + area):
+        raise ValueError(f"计数线或限制区域超出画面范围（{rw} × {rh}）。")
+    sx, sy = (width-1)/(rw-1), (height-1)/(rh-1)
+    return (tuple((x*sx, y*sy) for x, y in gate), tuple((x*sx, y*sy) for x, y in area),
+            math.sqrt(sx*sy))
+
+
+class TrackViews:
+    """Bounded, in-memory crops only. Run the classifier on confirmed crossings."""
+
+    def __init__(self, classifier, threshold, fps):
+        self.classifier, self.threshold = classifier, threshold
+        self.interval = max(1, round(fps / 6))
+        self.ttl = max(4, round(fps * 1.6))
+        self.views = {}
+
+    def retain(self, frame, tracks, index):
+        # Only keep recent samples. At most 80 tracks x 5 thumbnails, never
+        # store the original camera frame or write snapshots to disk.
+        if (index - 1) % self.interval == 0 or not self.views:
+            self.views = {key: [item for item in arr if index-item[0] <= self.ttl]
+                          for key, arr in self.views.items() if index-arr[-1][0] <= self.ttl}
+        else:
+            return
+        height, width = frame.shape[:2]
+        for key, x1, y1, x2, y2 in tracks:
+            x1, y1 = max(0, int(x1)), max(0, int(y1))
+            x2, y2 = min(width, math.ceil(x2)), min(height, math.ceil(y2))
+            bw, bh = x2-x1, y2-y1
+            if bw < 14 or bh < 36 or (key not in self.views and len(self.views) >= 80):
+                continue
+            area = bw * bh
+            overlap = max((max(0, min(x2, r)-max(x1, l)) * max(0, min(y2, b)-max(y1, t))
+                           for other, l, t, r, b in tracks if key != other), default=0) / area
+            if overlap > 0.55:
+                continue
+            scale = min(1., 144/bw, 288/bh)
+            crop = frame[y1:y2, x1:x2]
+            if scale < 1:
+                crop = cv2.resize(crop, (max(1, round(bw*scale)), max(1, round(bh*scale))),
+                                  interpolation=cv2.INTER_AREA)
+            else:
+                crop = crop.copy()
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            detail = min(1., math.sqrt(cv2.Laplacian(gray, cv2.CV_32F).var()) / 24)
+            clipped = x1 <= 1 or x2 >= width-1 or y1 <= 1 or y2 >= height-1
+            quality = math.sqrt(area) * (1-overlap)**2 * (0.5 + 0.5*detail) * (0.6 if clipped else 1.)
+            samples = self.views.setdefault(key, [])
+            samples.append((index, quality, crop))
+            del samples[:-5]
+
+    def classify(self, track_id, index):
+        samples = [v for v in self.views.get(track_id, ()) if index-v[0] <= self.ttl]
+        if len(samples) < 2:
+            return "unknown", 0.
+        predictions = self.classifier.predict([v[2] for v in samples])
+        votes = []
+        for (_, quality, _), (label, score) in zip(samples, predictions, strict=True):
+            if label in ("male", "female") and math.isfinite(score) and 0.5 <= score <= 1:
+                votes.append((quality, score if label == "male" else 1-score))
+        if len(votes) < 2:
+            return "unknown", 0.
+        male = sum(q*p for q, p in votes) / sum(q for q, _ in votes)
+        confidence = max(male, 1-male)
+        agree = sum((p > 0.5) == (male > 0.5) for _, p in votes)
+        label = "male" if male > 0.5 else "female"
+        if confidence < self.threshold or agree * 2 <= len(samples):
+            label = "unknown"
+        return label, round(float(confidence), 4)
+
+
+def draw(frame, line, observations, roi=None):
     for track_id, box, point in observations:
         x1, y1, x2, y2 = map(round, box)
         cv2.rectangle(frame, (x1, y1), (x2, y2), (76, 222, 165), 2)
         cv2.circle(frame, tuple(map(round, point)), 4, (35, 165, 255), -1)
         cv2.putText(frame, f"#{track_id}", (x1, max(y1-5, 18)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.58, (40, 160, 80), 2, cv2.LINE_AA)
-    a, b = tuple(line[:2]), tuple(line[2:])
-    cv2.line(frame, a, b, (30, 30, 30), 5, cv2.LINE_AA)
-    cv2.line(frame, a, b, (255, 255, 255), 2, cv2.LINE_AA)
+    for value, color in ((line, (255, 255, 255)), (roi, (35, 165, 255))):
+        path = [tuple(map(round, p)) for p in points(value)]
+        if value is roi and path:
+            path.append(path[0])
+        for a, b in zip(path, path[1:]):
+            cv2.line(frame, a, b, (30, 30, 30), 5, cv2.LINE_AA)
+            cv2.line(frame, a, b, color, 2, cv2.LINE_AA)
+
+
+def _path_text(path):
+    return ",".join(f"{v:.4f}".rstrip("0").rstrip(".") for point in path for v in point)
 
 
 def _check_cancel(stop):
@@ -36,7 +120,9 @@ def _check_cancel(stop):
 
 def analyze_video(video, line, weights=None, output=None, device="cpu", confidence=0.25,
                   skip_frames=1, anchor="center", margin=3.0, progress=None, stop=None,
-                  start_time=None, video_key=None):
+                  start_time=None, video_key=None, *, reference_size=None, roi=None,
+                  rearm_seconds=None, confirm_frames=2, classify=False, attribute_model=None,
+                  attribute_threshold=0.7, activity=None):
     """A detector is reused per worker. The tracker and counter are always new."""
     _check_cancel(stop)
     if not isinstance(skip_frames, int) or skip_frames < 1 or anchor not in {"center", "foot"}:
@@ -45,10 +131,22 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
         raise ValueError("不能覆盖源视频。")
     key = video_key or Path(video).name
     detector = get_detector(weights, device)
+    if not 0.5 <= attribute_threshold <= 1:
+        raise ValueError("属性分类置信度须在 0.5 到 1 之间。")
+    if rearm_seconds is not None and (not math.isfinite(rearm_seconds) or rearm_seconds < 0):
+        raise ValueError("重复过线间隔须为非负数。")
+    classifier = None
+    if classify:
+        from attributes import get_classifier
+        classifier = get_classifier(attribute_model)
+        if isinstance(getattr(classifier, "path", None), Path):
+            attribute_model = classifier.path
     cap = cv2.VideoCapture(str(video))
     started = perf_counter()
     decoded = processed = 0
     events = []
+    counts = dict(male=0, female=0, unknown=0)
+    last_preview = float("-inf")
     try:
         if not cap.isOpened():
             raise ValueError(f"打开视频失败：{video}")
@@ -59,7 +157,8 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
         # Limit associations to roughly one second, even when subsampling.
         gap = max(2, round((fps or 30) / skip_frames))
         tracker = PeopleTracker(confidence=confidence, max_age=gap-1)
-        counter = CrossingCounter(line, margin=margin, max_gap=gap, confirm_frames=2)
+        rate = (fps or 30) / skip_frames
+        views = TrackViews(classifier, attribute_threshold, rate) if classify else None
         while True:
             _check_cancel(stop)
             ok, frame = cap.read()
@@ -70,26 +169,48 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
                 continue
             if not processed:
                 h, w = frame.shape[:2]
-                if not all(0 <= x < w and 0 <= y < h for x, y in (line[:2], line[2:])):
-                    raise ValueError(f"{key} 计数线超出画面范围（{w} × {h}）。")
+                line, roi, scale = scale_gate(line, roi, reference_size, w, h)
+                margin *= scale
+                if rearm_seconds is None and not roi and len(line) == 2:
+                    counter = CrossingCounter(line[0]+line[1], margin=margin, max_gap=gap,
+                                              confirm_frames=confirm_frames)
+                else:
+                    pause = 0.8 if rearm_seconds is None else rearm_seconds
+                    counter = GateCounter(line, roi=roi, margin=margin, max_gap=gap,
+                                          confirm_frames=confirm_frames, rearm_frames=round(pause*rate))
+            elif frame.shape[:2] != (h, w):
+                raise ValueError(f"{key} 视频中途改变了画面尺寸，请按分辨率分段处理。")
             processed += 1
             detections = detector.detect(frame, min(confidence, 0.1))
             observations = []
-            for track_id, x1, y1, x2, y2 in tracker.update(detections):
+            tracks = tracker.update(detections)
+            if views:
+                views.retain(frame, tracks, processed)
+            show = activity and (perf_counter() - last_preview >= 0.24 or decoded == total)
+            for track_id, x1, y1, x2, y2 in tracks:
                 x = (x1 + x2) / 2
-                y = y2 if anchor == "foot" else (y1 + y2) / 2
+                y = min(y2, h-1) if anchor == "foot" else (y1 + y2) / 2
                 direction = counter.update(track_id, x, y, processed)
                 if direction:
                     sec = (decoded - 1) / fps if fps else None
                     timestamp = start_time + timedelta(seconds=sec) if start_time and fps else None
+                    label, score = views.classify(track_id, processed) if views else ("unknown", 0.)
+                    counts[label] += 1
                     events.append((key, direction, track_id, decoded, round(sec, 3) if fps else None,
                                    timestamp.isoformat(sep=" ", timespec="milliseconds") if timestamp else None,
-                                   round(x, 2), round(y, 2)))
-                if progress:
+                                   float(round(x, 2)), float(round(y, 2)), label, score))
+                if progress or show:
                     observations.append((track_id, (x1, y1, x2, y2), (x, y)))
-            if progress:
-                draw(frame, line, observations)
-                progress(frame, decoded, total, counter.forward, counter.reverse)
+            if progress or show:
+                draw(frame, line, observations, roi)
+                if progress:
+                    progress(frame, decoded, total, counter.forward, counter.reverse)
+                if show:
+                    last_preview = perf_counter()
+                    ratio = min(960 / w, 640 / h, 1.)
+                    preview = cv2.resize(frame, (max(1, round(w*ratio)), max(1, round(h*ratio))))
+                    activity(dict(frame=decoded, frames=total, preview=preview, forward=counter.forward,
+                                  reverse=counter.reverse, **counts))
         if not decoded:
             raise ValueError(f"视频没有可解码的帧：{video}")
         if total and decoded < total - max(2, total * 0.01):
@@ -107,7 +228,9 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
                   realtime_factor=round(elapsed / seconds, 4) if seconds else None,
                   decoded_frames=decoded, model=Path(weights or DEFAULT_MODEL).name, device=device,
                   confidence=confidence, skip_frames=skip_frames, anchor=anchor, margin=margin,
-                  line=",".join(map(str, line)), events=events)
+                  line=_path_text(line), roi=_path_text(roi), width=w, height=h,
+                  attribute_model=(Path(attribute_model).name if attribute_model else "default") if classify else "",
+                  attribute_threshold=attribute_threshold, error="", events=events, **counts)
     if output:
         write_report([result], output, stop)
     return result
@@ -125,7 +248,8 @@ def write_report(results, output, stop=None):
     summary.append(headers)
     if "events" in results[0]:
         events = book.create_sheet("过线明细")
-        events.append(["video", "direction", "track_id", "frame", "seconds", "event_time", "x", "y"])
+        events.append(["video", "direction", "track_id", "frame", "seconds", "event_time", "x", "y",
+                       "attribute", "attribute_score"])
     for row in results:
         summary.append([row[k] for k in headers])
         for event in row.get("events", []):

@@ -47,3 +47,4 @@ ultralytics==8.4.189 --hash=sha256:eb14b93d1eb4894dc60e25d31bb865db2336d4705d386
 ultralytics-platform==0.2.23 --hash=sha256:07c543a7353388ff1952f8b0b8dbe72e4d992d766111e0bc56beea0a94b8f920
 ultralytics-thop==2.2.7 --hash=sha256:91c4e4fba72b2fd67a56b121c4cb6881305cbc023d8e545cd076000fbbee439c
 urllib3==2.8.1 --hash=sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435
+xlrd==2.0.2 --hash=sha256:ea762c3d29f4cca48d82df517b6d89fbce4db3107f9d78713e48cd321d5c9aa9
