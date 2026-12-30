@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 from crossing import CrossingCounter, GateCounter, points, validate_gate
 from detector import DEFAULT_MODEL, get_detector
 from tracking import PeopleTracker
-from presence import ScreenCounter, scale_regions
+from presence import SCREEN_DIRECTIONS, ScreenCounter, empty_breakdown, scale_regions, snapshot
 
 
 def scale_gate(line, roi, reference_size, width, height):
@@ -124,15 +124,19 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                   skip_frames=1, anchor="center", margin=3.0, progress=None, stop=None,
                   start_time=None, video_key=None, *, reference_size=None, roi=None,
                   rearm_seconds=None, confirm_frames=2, classify=False, attribute_model=None,
-                  attribute_threshold=0.7, activity=None, count_mode="crossing", exclude_roi=None):
+                  attribute_threshold=0.7, activity=None, count_mode="crossing", exclude_roi=None,
+                  screen_direction="down"):
     """A detector is reused per worker. The tracker and counter are always new."""
     _check_cancel(stop)
     if count_mode not in ("screen", "crossing"):
         raise ValueError("计数模式无效。")
     screen = count_mode == "screen"
     if screen:
+        if screen_direction not in SCREEN_DIRECTIONS:
+            raise ValueError("画面正向应为上、下、左或右。")
         line, anchor = (), "center"
     else:
+        screen_direction = None
         exclude_roi = ()
     if not isinstance(skip_frames, int) or skip_frames < 1 or anchor not in {"center", "foot"}:
         raise ValueError("帧间隔应为正整数，计数位置应为 center 或 foot。")
@@ -158,6 +162,7 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
     decoded = processed = 0
     events = []
     counts = dict(male=0, female=0, unknown=0)
+    breakdown, motion = empty_breakdown(count_mode), {}
     last_preview = float("-inf")
     try:
         if not cap.isOpened():
@@ -184,8 +189,8 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                 if screen:
                     roi, exclude_roi = scale_regions(roi, exclude_roi, reference_size, w, h)
                     counter = ScreenCounter(orientation, classifier, attribute_threshold, rate, gap,
-                                            1 if total == 1 else confirm_frames, roi, exclude_roi)
-                    counts = counter.counts
+                                            1 if total == 1 else confirm_frames, roi, exclude_roi, screen_direction)
+                    counts, breakdown, motion = counter.counts, counter.breakdown, counter.motion
                 else:
                     line, roi, scale = scale_gate(line, roi, reference_size, w, h)
                     margin *= scale
@@ -217,6 +222,7 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                         timestamp = start_time + timedelta(seconds=sec) if start_time and fps else None
                         label, score = views.classify(track_id, processed) if views else ("unknown", 0.)
                         counts[label] += 1
+                        breakdown[direction][label] += 1
                         events.append((key, direction, track_id, decoded, round(sec, 3) if fps else None,
                                        timestamp.isoformat(sep=" ", timespec="milliseconds") if timestamp else None,
                                        float(round(x, 2)), float(round(y, 2)), label, score))
@@ -233,6 +239,8 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                     preview = cv2.resize(frame, (max(1, round(w*ratio)), max(1, round(h*ratio))))
                     activity(dict(frame=decoded, frames=total, preview=preview, forward=forward,
                                   visible=counter.visible(observations) if screen else None,
+                                  breakdown=snapshot(breakdown), motion=snapshot(motion),
+                                  screen_direction=screen_direction,
                                   reverse=reverse, count_mode=count_mode, total_people=sum(counts.values()), **counts))
         if not decoded:
             raise ValueError(f"视频没有可解码的帧：{video}")
@@ -243,14 +251,16 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
 
     _check_cancel(stop)
     if screen:
-        for frame_no, track_id, x, y, label, score in counter.finish(single_frame=decoded == 1):
+        for frame_no, track_id, x, y, label, score, pose, gender, movement in counter.finish(single_frame=decoded == 1):
             sec = (frame_no - 1) / fps if fps else None
             instant = start_time + timedelta(seconds=sec) if start_time and fps else None
             events.append((key, "screen", track_id, frame_no, round(sec, 3) if fps else None,
-                           instant.isoformat(sep=" ", timespec="milliseconds") if instant else None, x, y, label, score))
+                           instant.isoformat(sep=" ", timespec="milliseconds") if instant else None,
+                           x, y, label, score, pose, gender, movement))
     elapsed = perf_counter() - started
     seconds = decoded / fps if fps else 0
     result = dict(video=key, start_time=start_time.isoformat(sep=" ") if start_time else None,
+                  breakdown=breakdown, motion=motion, screen_direction=screen_direction,
                   count_mode=count_mode, total_people=len(events), total_crossings=0 if screen else len(events),
                   forward=0 if screen else counter.forward, reverse=0 if screen else counter.reverse,
                   exclude_roi=_path_text(exclude_roi), orientation_model="orientation.onnx" if screen else "",
@@ -276,17 +286,22 @@ def write_report(results, output, stop=None):
     output = Path(output)
     if output.suffix.lower() != ".xlsx":
         raise ValueError("结果文件请使用 .xlsx 后缀。")
+    if any(row.get("count_mode") == "screen" for row in results):
+        from reporting import write_flow_report
+        return write_flow_report(results, output, stop=stop)
     book = Workbook()
     summary = book.active
     summary.title = "客流汇总"
-    headers = [key for key in results[0] if key != "events"]
-    summary.append(headers)
+    headers = [key for key in results[0] if key not in ("events", "breakdown", "motion", "screen_direction")]
+    pairs = [(direction, gender) for direction, group in results[0].get("breakdown", {}).items()
+             for gender in group]
+    summary.append(headers + [f"{direction}_{gender}" for direction, gender in pairs])
     if "events" in results[0]:
         events = book.create_sheet("过线明细")
         events.append(["video", "direction", "track_id", "frame", "seconds", "event_time", "x", "y",
                        "attribute", "attribute_score"])
     for row in results:
-        summary.append([row[k] for k in headers])
+        summary.append([row[k] for k in headers] + [row["breakdown"][d][g] for d, g in pairs])
         for event in row.get("events", []):
             events.append(event)
     for sheet in book:

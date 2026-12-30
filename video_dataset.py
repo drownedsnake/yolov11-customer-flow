@@ -194,12 +194,18 @@ def _auto_frames(path, limit, report, stop):
         raise ValueError(f"视频没有可解码的画面：{path.name}")
     count = min(total, limit, max(8, 1 + round((total - 1) / (2 * fps))))
     report(f"{path.name} · 全片 {total} 帧，均匀抽取 {count} 张")
-    return [1 + round(i * (total - 1) / max(1, count - 1)) for i in range(count)]
+    if count == 1:
+        return [1 + total // 2]
+    return [1 + round(i * (total - 1) / (count - 1)) for i in range(count)]
 
 
 def extract_videos(project, videos, interval=None, limit=300, confidence=0.35,
-                   weights=None, progress=None, stop=None, suggest=False):
-    """Default to full-clip sampling. A positive interval sets a fixed step in seconds."""
+                   weights=None, progress=None, stop=None, suggest=False,
+                   return_samples=True, on_source=None):
+    """Sample full clips or at a fixed interval. A source callback can skip a known digest.
+
+    Batch callers may defer the project-wide JSON rescan until the last video.
+    """
     if interval is not None and (not math.isfinite(interval) or interval < 0):
         raise ValueError("抽帧间隔应为 0（自动）或正数。")
     if type(limit) is not int or limit < 1:
@@ -227,6 +233,9 @@ def extract_videos(project, videos, interval=None, limit=300, confidence=0.35,
             raise ValueError(f"找不到本地视频：{path}")
         report(f"正在检查 {path.name}")
         source = _source_id(path, stop, report)
+        if on_source is not None and on_source(path, source) is False:
+            report(f"{path.name} · 内容已导入，保留已有标注")
+            continue
         targets = _auto_frames(path, limit, report, stop) if not interval else None
         _check(stop)
         cap = cv2.VideoCapture(str(path))
@@ -279,7 +288,7 @@ def extract_videos(project, videos, interval=None, limit=300, confidence=0.35,
         finally:
             cap.release()
     _check(stop)
-    return list_samples(project)
+    return list_samples(project) if return_samples else []
 
 
 def _split(records):

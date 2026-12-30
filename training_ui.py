@@ -79,7 +79,7 @@ def run_task(task, project, options, stop, events):
 
 
 class Training:
-    def __init__(self, window, on_ready, weights):
+    def __init__(self, window, on_ready, weights, *, quick=False):
         self.win, self.on_ready, self.weights = window, on_ready, weights
         self.project = self.image = self.drag = self.task = None
         self.samples, self.boxes, self.history = [], [], []
@@ -97,14 +97,18 @@ class Training:
 
         header = ttk.Frame(window)
         header.pack(fill="x", padx=16, pady=12)
-        ttk.Label(header, text="本地模型训练", font=(FONT, -21, "bold")).pack(side="left")
-        self.button(header, "新建 / 打开项目", self.choose_project).pack(side="right")
+        ttk.Label(header, text="一键训练" if quick else "本地模型训练", font=(FONT, -21, "bold")).pack(side="left")
+        if quick:
+            self.button(header, "合入往期项目", self.merge_history).pack(side="right")
+        else:
+            self.button(header, "新建 / 打开项目", self.choose_project).pack(side="right")
         self.path = tk.StringVar(value="选择独立文件夹，保存样本、标注和模型")
         ttk.Entry(header, textvariable=self.path, state="readonly").pack(side="left", fill="x", expand=True, padx=16)
         self.settings(window)
         self.editor(window)
         model = Path(weights).name if weights else "Flow26n"
-        self.log(f"预标注模型 · {model}    导入录像或合并往期项目，逐人标注并确认保存。")
+        if not quick:
+            self.log(f"预标注模型 · {model}    导入录像或合并往期项目，逐人标注并确认保存。")
         self.refresh()
 
     def button(self, parent, title, command, **kwargs):
@@ -240,7 +244,7 @@ class Training:
         at_end = self.output.yview()[1] >= 0.999
         self.output.configure(state="normal")
         self.output.insert("end", message + "\n")
-        if self.task in {"folder", "extract", "merge", "suggest"}:
+        if self.task in {"folder", "extract", "merge", "suggest", "quick"}:
             self.output.delete("1.0", "end-400lines linestart")
         if at_end:
             self.output.see("end")
@@ -263,9 +267,9 @@ class Training:
                            if self.selected >= 0 else "单击选择行人")
         if busy or not any(h != "unknown" and t == "unknown" for h, t in zip(self.hints, self.tags)):
             self.accept.state(["disabled"])
-        if busy or not count:
+        if (busy or not count) and hasattr(self, "suggest_button"):
             self.suggest_button.state(["disabled"])
-        if busy or not self.project:
+        if (busy or not self.project) and hasattr(self, "attr_action"):
             self.attr_action.state(["disabled"])
         self.action.configure(text="停止任务" if busy else "训练行人检测",
                               style="Stop.TButton" if busy else "Go.TButton")

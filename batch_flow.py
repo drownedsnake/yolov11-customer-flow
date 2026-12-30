@@ -15,7 +15,7 @@ import numpy as np
 
 from crossing import validate_gate
 from flow import analyze_video, _check_cancel
-from presence import validate_regions
+from presence import SCREEN_DIRECTIONS, empty_breakdown, empty_motion, snapshot, validate_regions
 
 
 EXTENSIONS = {".mp4", ".avi", ".m4v", ".mov", ".mkv", ".wmv", ".webm", ".mpg", ".mpeg", ".ts"}
@@ -42,9 +42,10 @@ def worker_count(num_videos, workers=0, device="cpu"):
     return min(num_videos, workers or automatic, cores, 16)
 
 
-def _error(key, reason, count_mode):
+def _error(key, reason, count_mode, screen_direction):
     return dict(video=key, error=reason, events=[], start_time=None, video_seconds=None,
-                count_mode=count_mode, total_people=0, back=0, forward=0, reverse=0, total_crossings=0, male=0, female=0, unknown=0,
+                breakdown=empty_breakdown(count_mode), motion=empty_motion() if count_mode == "screen" else {},
+                screen_direction=screen_direction, count_mode=count_mode, total_people=0, back=0, forward=0, reverse=0, total_crossings=0, male=0, female=0, unknown=0,
                 processed_frames=0, decoded_frames=0, processing_seconds=0, realtime_factor=None,
                 width=0, height=0, roi="", line="", model="", attribute_model="")
 
@@ -56,7 +57,7 @@ def _execute(job, signal, emit):
     except InterruptedError:
         raise
     except Exception as exc:
-        return _error(key, str(exc) or type(exc).__name__, options["count_mode"])
+        return _error(key, str(exc) or type(exc).__name__, options["count_mode"], options["screen_direction"])
 
 
 def _worker(channel, signal, threads, preview):
@@ -138,7 +139,8 @@ def _parallel(jobs, count, notify, stop, preview):
                 except (EOFError, OSError):
                     del active[channel]
                     channel.close()
-                    notify(job, "result", _error(job[2], "子进程提前退出，请检查视频或降低进程数。", job[3]["count_mode"]))
+                    notify(job, "result", _error(job[2], "子进程提前退出，请检查视频或降低进程数。",
+                                                 job[3]["count_mode"], job[3]["screen_direction"]))
                     continue
                 if kind == "progress":
                     if data["preview"] is not None:
@@ -211,6 +213,9 @@ def retime_results(rows, start_time):
         for field in ("events", "additions"):
             if field in source:
                 row[field] = list(source[field] or ())
+        for field in ("breakdown", "motion"):
+            if field in source:
+                row[field] = snapshot(source[field])
         if "edits" in source:
             row["edits"] = dict(source["edits"] or {})
         results.append(row)
@@ -220,7 +225,8 @@ def retime_results(rows, start_time):
 
 def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, workers=0,
               progress=None, stop=None, start_time=None, attribute_model=None,
-              classify=True, overrides=None, count_mode="crossing", exclude_roi=None, **options):
+              classify=True, overrides=None, count_mode="crossing", exclude_roi=None, screen_direction="down",
+              **options):
     """Read clips concurrently, preserve supplied ordering and isolate damaged files.
 
     Gate coordinates are in reference_size (width, height) pixels. Overrides
@@ -229,6 +235,10 @@ def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, wo
     _check_cancel(stop)
     if count_mode not in ("screen", "crossing"):
         raise ValueError("计数模式无效。")
+    if count_mode == "screen" and screen_direction not in SCREEN_DIRECTIONS:
+        raise ValueError("画面正向应为上、下、左或右。")
+    if count_mode == "crossing":
+        screen_direction = None
     files = [Path(path) for path in videos]
     if not files:
         raise ValueError("未选择视频。")
@@ -267,7 +277,7 @@ def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, wo
         if size and not all(0 <= x < size[0] and 0 <= y < size[1] for x, y in gate+region+omit):
             raise ValueError(f"{key} 的计数线或区域超出画面范围。")
         jobs.append((index, absolute, key, dict(options, line=gate, roi=region, reference_size=size,
-                                                count_mode=count_mode, exclude_roi=omit,
+                                                count_mode=count_mode, exclude_roi=omit, screen_direction=screen_direction,
                                                 attribute_model=attribute_model, classify=classify)))
     completed = 0
     results = [None] * len(jobs)
@@ -284,7 +294,10 @@ def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, wo
             progress(dict(index=index, video=key, completed=completed, count=len(files), state=state,
                           error=data.get("error", ""), frame=frame, frames=data.get("frames", frame),
                           count_mode=count_mode, total_people=data.get("total_people", 0), back=data.get("back", 0),
-                          visible=data.get("visible"),
+                          visible=data.get("visible"), screen_direction=screen_direction,
+                          breakdown=snapshot(data["breakdown"]) if "breakdown" in data else empty_breakdown(count_mode),
+                          motion=snapshot(data["motion"]) if "motion" in data else (
+                              empty_motion() if count_mode == "screen" else {}),
                           forward=data.get("forward", 0), reverse=data.get("reverse", 0),
                           male=data.get("male", 0), female=data.get("female", 0),
                           unknown=data.get("unknown", 0), preview=data.get("preview")))

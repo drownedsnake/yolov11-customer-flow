@@ -143,13 +143,15 @@ def _train_worker(binary, run, options, decision, env, report, stop):
             detail = "显存或内存不足，请减小批量或图像尺寸。"
         raise RuntimeError(f"训练未完成。{detail}\n日志位于 {log}")
     result = run / "run" / "weights" / "best.onnx"
-    if not result.is_file() or not (run / "verified.json").is_file():
+    marker = "quick_candidate.json" if options.get("candidate_only") else "verified.json"
+    if not result.is_file() or not (run / marker).is_file():
         raise RuntimeError(f"未生成通过检查的模型。请查看 {log}")
     return result
 
 
 def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
-                  include_unreviewed=False, progress=None, stop=None, initial="auto", trusted_digest=None):
+                  include_unreviewed=False, progress=None, stop=None, initial="auto", trusted_digest=None,
+                  candidate_only=False):
     """Run PyTorch in a private process so cancellation releases all memory."""
     from video_dataset import build_dataset
     from training_state import choose_checkpoint, stage_checkpoint
@@ -189,7 +191,7 @@ def train_project(project, epochs=30, imgsz=640, batch=4, device="auto",
     options = dict(epochs=epochs, imgsz=imgsz, batch=batch, requested_device=device,
                    train_images=train_n,
                    val_images=val_n, include_unreviewed=include_unreviewed, base_sha256=BASE_HASH,
-                   initial_checkpoint=checkpoint)
+                   initial_checkpoint=checkpoint, candidate_only=candidate_only)
     report(f"训练 {train_n} 张，验证 {val_n} 张。正在启动本地训练进程…")
     binary = Path(sys.executable)
     if binary.name.lower() == "pythonw.exe":

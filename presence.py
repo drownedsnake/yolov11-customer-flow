@@ -7,6 +7,26 @@ import cv2
 from crossing import _contains, _edges, validate_gate
 
 
+SCREEN_DIRECTIONS = ("down", "up", "left", "right")
+
+
+def _matrix(keys):
+    return {key: dict(male=0, female=0, unknown=0) for key in keys}
+
+
+def empty_breakdown(count_mode):
+    return _matrix(("front", "side", "back", "unknown") if count_mode == "screen" else ("forward", "reverse"))
+
+
+def empty_motion():
+    return _matrix(("forward", "reverse", "unknown"))
+
+
+def snapshot(matrix):
+    # Queued previews and exported rows must not refer to the live tallies.
+    return {k: dict(v) for k, v in matrix.items()}
+
+
 def validate_regions(roi=None, exclude_roi=None):
     """Validate each optional polygon using the gate editor's polygon rules."""
     def polygon(path):
@@ -73,6 +93,35 @@ def _vote_gender(primary, female, threshold):
 
 
 @dataclass
+class _Gender:
+    samples: int = 0
+    weight: float = 0.
+    weighted_male: float = 0.
+    male: int = 0
+    female: int = 0
+
+    def add(self, gender, weight):
+        self.samples += 1
+        if gender is None or gender == .5:
+            return
+        self.weight += weight
+        self.weighted_male += weight * gender
+        if gender > .5:
+            self.male += 1
+        else:
+            self.female += 1
+
+    def estimate(self, minimum, threshold):
+        if self.male + self.female >= minimum:
+            male = self.weighted_male / self.weight
+            if male >= threshold and self.male * 2 > self.samples:
+                return "male", male
+            if 1-male >= threshold and self.female * 2 > self.samples:
+                return "female", 1-male
+        return "unknown", 0.
+
+
+@dataclass
 class _Track:
     """Fixed-size evidence, at most two pending thumbnails before confirmation."""
     last: int
@@ -86,10 +135,29 @@ class _Track:
     face_weight: float = 0.
     rear_weight: float = 0.
     rear_score: float = 0.
-    gender_weight: float = 0.
-    male_score: float = 0.
-    male: int = 0
-    female: int = 0
+    front: int = 0
+    side: int = 0
+    front_weight: float = 0.
+    side_weight: float = 0.
+    # Preserve the original non-rear primary classification independently of
+    # the supplementary whole-track estimate for a predominantly rear view.
+    non_rear: _Gender = field(default_factory=_Gender)
+    all_views: _Gender = field(default_factory=_Gender)
+    pose: str = "unknown"
+    gender: str = "unknown"
+    motion: str = "unknown"
+    origin: float = 0.
+    min_motion: float = 0.
+
+    def move(self, center, box_size, span, sign):
+        if self.hits == 1:
+            self.origin = center
+            self.min_motion = max(5., span * .015, box_size * .10)
+        displacement = (center - self.origin) * sign
+        if self.hits < 3 or abs(displacement) < self.min_motion:
+            self.motion = "unknown"
+        else:
+            self.motion = "forward" if displacement > 0 else "reverse"
 
     def remember(self, label, quality, point):
         # Save only representative coordinates, never historic image arrays.
@@ -102,6 +170,7 @@ class _Track:
             return
         if max(face, back) < .5 or abs(back - face) < .1:
             return
+        self.all_views.add(gender, weight)
         if back > face:
             self.rear += 1
             self.rear_weight += weight
@@ -110,44 +179,65 @@ class _Track:
         else:
             self.facing += 1
             self.face_weight += weight
-            if gender is None or gender == .5:
-                return
-            self.gender_weight += weight
-            self.male_score += weight * gender
-            if gender > .5:
-                self.male += 1
-                self.remember("male", weight * gender, point)
-            else:
-                self.female += 1
-                self.remember("female", weight * (1-gender), point)
+            self.non_rear.add(gender, weight)
+            if abs(front - side) >= .1 and face >= .60:
+                if front > side:
+                    self.front += 1
+                    self.front_weight += weight
+                    self.remember("front", weight * front, point)
+                else:
+                    self.side += 1
+                    self.side_weight += weight
+                    self.remember("side", weight * side, point)
+            if gender is not None and gender != .5:
+                label = "male" if gender > .5 else "female"
+                self.remember(label, weight * max(gender, 1-gender), point)
 
     def estimate(self, minimum, threshold):
+        self.pose = self.gender = self.label = "unknown"
+        self.score = 0.
         if self.rear >= minimum and self.rear > self.facing and self.rear_weight > self.face_weight:
-            score = self.rear_score / self.rear_weight
-            if score >= .60:
-                return "back", score
-        if (self.facing > self.rear and self.face_weight > self.rear_weight
-                and self.male + self.female >= minimum):
-            male = self.male_score / self.gender_weight
-            if male >= threshold and self.male * 2 > self.facing:
-                return "male", male
-            if 1-male >= threshold and self.female * 2 > self.facing:
-                return "female", 1-male
-        return "unknown", 0.
+            confidence = self.rear_score / self.rear_weight
+            if confidence >= .60:
+                self.pose = self.label = "back"
+                self.score = confidence
+                self.gender = self.all_views.estimate(minimum, threshold)[0]
+        elif self.facing > self.rear and self.face_weight > self.rear_weight:
+            if self.front >= minimum and self.front*2 > self.facing and self.front_weight*2 > self.face_weight:
+                self.pose = "front"
+            elif self.side >= minimum and self.side*2 > self.facing and self.side_weight*2 > self.face_weight:
+                self.pose = "side"
+            self.label, self.score = self.non_rear.estimate(minimum, threshold)
+            self.gender = self.label
+        elif self.rear and self.facing:
+            # A person who turns around may have a consistent attribute but no
+            # dominant pose. Do not assign front/back from travel direction.
+            self.gender = self.all_views.estimate(minimum, threshold)[0]
 
 
 class ScreenCounter:
     """Run the two classifiers in batches. Replace votes without incrementing totals."""
-    def __init__(self, orientation, classifier, threshold, rate, gap, confirm_frames, roi, exclude_roi):
+    def __init__(self, orientation, classifier, threshold, rate, gap, confirm_frames, roi, exclude_roi, screen_direction="down"):
         if not isinstance(confirm_frames, int) or confirm_frames < 1:
             raise ValueError("确认帧数须为正整数。")
+        if screen_direction not in SCREEN_DIRECTIONS:
+            raise ValueError("画面正向应为上、下、左或右。")
+        self.vertical = screen_direction in ("up", "down")
+        self.sign = 1 if screen_direction in ("down", "right") else -1
         self.area, self.exclude = _edges(roi, True), _edges(exclude_roi, True)
         self.orientation, self.classifier = orientation, classifier
         self.threshold, self.gap, self.confirm = threshold, gap, confirm_frames
         self.interval = max(1, round(rate / 3))
         self.tracks = {}
         self.counts = dict(male=0, female=0, back=0, unknown=0)
+        self.breakdown = empty_breakdown("screen")
+        self.motion = empty_motion()
         self.events = []
+
+    def _record(self, track, delta):
+        self.counts[track.label] += delta
+        self.breakdown[track.pose][track.gender] += delta
+        self.motion[track.motion][track.gender] += delta
 
     def _classify(self, pending):
         for start in range(0, len(pending), 24):
@@ -157,22 +247,28 @@ class ScreenCounter:
                 views = self.orientation.predict_with_gender(crops)
             else:
                 views = [(*view, .5) for view in self.orientation.predict(crops)]
+            # Keep non-rear predictions first. PP-Human can still supply the
+            # secondary estimate when a crop has no usable primary estimate.
             facing = [i for i, (f, s, b, _) in enumerate(views) if max(f, s) >= .5 and max(f, s) >= b + .1]
+            rear = [i for i, (f, s, b, _) in enumerate(views) if b >= .5 and b >= max(f, s) + .1]
+            valid = facing + rear
             predictions = {}
-            if self.classifier is not None and facing:
-                predictions = dict(zip(facing, self.classifier.predict([crops[i] for i in facing]), strict=True))
+            if self.classifier is not None and valid:
+                predictions = dict(zip(valid, self.classifier.predict([crops[i] for i in valid])))
             for i, ((track, _, quality, point), (f, s, b, female)) in enumerate(zip(batch, views, strict=True)):
-                gender = _vote_gender(predictions[i], female, self.threshold) if i in predictions else None
+                gender = None
+                if self.classifier is not None:
+                    gender = _vote_gender(predictions.get(i, ("unknown", 0.)), female, self.threshold)
                 track.add(f, s, b, gender, quality, point)
-                self.counts[track.label] -= 1
-                track.label, track.score = track.estimate(min(2, self.confirm), self.threshold)
-                self.counts[track.label] += 1
+                track.estimate(min(2, self.confirm), self.threshold)
 
     def _retire(self, key):
         track = self.tracks.pop(key)
         if track.hits >= self.confirm:
-            frame, x, y = track.best[track.label][1]
-            self.events.append((frame, key, x, y, track.label, round(float(track.score), 4)))
+            representative = track.pose if track.pose != "unknown" else track.label
+            frame, x, y = track.best[representative][1]
+            self.events.append((frame, key, x, y, track.label, round(float(track.score), 4),
+                                track.pose, track.gender, track.motion))
 
     def observe(self, frame, tracks, index, decoded):
         selected, pending = [], []
@@ -188,10 +284,14 @@ class ScreenCounter:
                 continue
             if track is None or (track.hits < self.confirm and index != track.last + 1):
                 track = self.tracks[key] = _Track(index)
+            if track.hits >= self.confirm:
+                self._record(track, -1)
             track.last = index
             track.hits += 1
-            if track.hits == self.confirm:
-                self.counts["unknown"] += 1
+            if self.vertical:
+                track.move(y, y2-y1, frame.shape[0], self.sign)
+            else:
+                track.move(x, x2-x1, frame.shape[1], self.sign)
             point = decoded, round(x, 2), round(y, 2)
             track.remember("unknown", 0., point)
             selected.append((key, (x1, y1, x2, y2), (x, y)))
@@ -208,6 +308,10 @@ class ScreenCounter:
                 pending.extend((track, *sample) for sample in track.pending)
                 track.pending.clear()
         self._classify(pending)
+        for key, *_ in selected:
+            track = self.tracks[key]
+            if track.hits >= self.confirm:
+                self._record(track, 1)
         for key in [k for k, t in self.tracks.items() if index - t.last >= self.gap]:
             self._retire(key)
         return selected
@@ -229,8 +333,9 @@ class ScreenCounter:
     def finish(self, single_frame=False):
         if single_frame and self.confirm > 1:
             self.confirm = 1
-            self.counts["unknown"] = len(self.tracks)
             self._classify([(t, *sample) for t in self.tracks.values() for sample in t.pending])
+            for track in self.tracks.values():
+                self._record(track, 1)
         for key in list(self.tracks):
             self._retire(key)
         return sorted(self.events)

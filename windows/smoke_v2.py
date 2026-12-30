@@ -174,6 +174,23 @@ def exercise_windows(tmp, paths, project):
             finally:
                 book.close()
             print(f"Checked clip only: {diagnostic()}", flush=True)
+            from quick_ui import QuickTraining
+            assert app.split_labels["forward"].winfo_viewable() and app.split_labels["reverse"].winfo_viewable()
+            assert app.results[0]["screen_direction"] == "down"
+            assert "男" in app.split_labels["forward"].cget("text") and "女" in app.split_labels["reverse"].cget("text")
+            quick_project = tmp / "quick"
+            quick = QuickTraining(tk.Toplevel(root), app.use_model, None, paths[1:], quick_project)
+            quick.begin(paths[1:])
+            while quick.task and not errors and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.02)
+            assert not errors and not quick.task and quick.pending and quick.samples, diagnostic()
+            assert all(row["video"] == paths[1].name for row in quick.samples)
+            quick.buttons[-1].invoke()
+            root.update()
+            assert quick.reviewed == 1 and len(quick.pending) == len(quick.samples) - 1, diagnostic()
+            quick.close()
+            print("One-click import and annotation passed.", flush=True)
             window = tk.Toplevel(root)
             Training(window, lambda p: None, None)
             root.update()

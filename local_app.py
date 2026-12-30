@@ -67,6 +67,25 @@ def read_first(path):
 from batch_flow import list_videos, run_batch, worker_count
 from crossing import validate_gate
 from save_report import ReportDraft, SaveDialog
+from presence import empty_motion
+
+
+AXES = {"↓ 向下": "down", "↑ 向上": "up", "→ 向右": "right", "← 向左": "left"}
+LABELS = {"forward": "正向", "reverse": "反向", "unknown": "方向未定"}
+
+
+def update_directions(totals, previous, current, screen):
+    """Replace the latest snapshot of one video without double-counting its progress."""
+    key = "motion" if screen else "breakdown"
+    for direction, counts in totals.items():
+        old = previous.get(key, {}).get(direction, {})
+        new = current.get(key, {}).get(direction, {})
+        for attr in counts:
+            counts[attr] += new.get(attr, 0) - old.get(attr, 0)
+
+
+def split_text(counts):
+    return f"男 {counts['male']}   女 {counts['female']}   未判 {counts['unknown']}"
 
 
 def rescale(points, source, target):
@@ -98,7 +117,7 @@ def _run(options, messages):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Flow26    |    本地客流工作台    2.2.1")
+        root.title("Flow26    |    本地客流工作台    2.3")
         root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
         root.minsize(955, 605)
         root.configure(bg=PAPER)
@@ -139,10 +158,12 @@ class App:
         ttk.Label(header, text="Flow26", font=(FONT, -24, "bold"), foreground="#0b715a").pack(side="left")
         ttk.Label(header, text="客流工作台", font=(FONT, -18, "bold")).pack(side="left", padx=(10, 18))
         for title, fn in (("选择文件夹", self.choose_folder), ("选择视频", self.choose_video),
-                          ("视频训练", self.open_trainer), ("男女模型", self.open_attributes),
+                          ("一键训练", self.quick_train), ("视频训练", self.open_trainer),
+                          ("男女模型", self.open_attributes),
                           ("合并旧表", self.merge)):
             b = self.button(header, title, fn)
-            if title == "选择文件夹":
+            b.configure(width=0)
+            if title in ("选择文件夹", "一键训练"):
                 b.configure(style="Go.TButton")
             b.pack(side="right", padx=(7, 0))
         chk = ttk.Checkbutton(header, variable=self.recursive, text="含子目录")
@@ -192,8 +213,8 @@ class App:
         self.margin = self.field(self.cross_options, "缓冲带（像素）", "5")
         self.rearm = self.field(self.cross_options, "折返间隔（秒）", "0.8")
         self.screen_options = ttk.Frame(panel)
-        self.hint(self.screen_options, "画面人数按每段视频的跟踪编号去重。默认连续识别 2 帧即计入，无需移动或过线。短暂遮挡后若跟踪编号改变，可能重复计数。")
-        self.hint(self.screen_options, "按多帧朝向区分背面，正面或侧面再判断男女。每条记录只归入一个类别，关闭男女估计仍会统计背面。")
+        self.hint(self.screen_options, "出现即计，每段中同一轨迹只计一次。方向按首尾位移统计，默认向下为正。静止、短轨和方向不明者也计入总数。")
+        self.hint(self.screen_options, "上排按男、女、背面、未判定互斥统计。下排按行进方向独立估计男女，含背面。请勿将两排相加。")
         self.hint(panel, "按轨迹综合多帧作外观估计。不能确定的样本仍计入总数。人群密集建议逐帧检测。")
         devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in ort.get_available_providers() else [])
         self.device = self.field(models, "计数设备", "CPU", devices)
@@ -222,14 +243,31 @@ class App:
                                    command=self.change_count_mode)
             item.pack(side="left", padx=(0, 18))
             self.controls.append(item)
+        self.axis_bar = ttk.Frame(chooser)
+        ttk.Label(self.axis_bar, text="正向").pack(side="left", padx=(0, 4))
+        self.axis = ttk.Combobox(self.axis_bar, values=list(AXES), state="readonly", width=7)
+        self.axis.current(0)
+        self.controls.append(self.axis)
+        self.axis.pack(side="left")
         self.rule = ttk.Label(chooser, text="", foreground="#076451", font=(FONT, -13, "bold"))
         self.rule.pack(side="right")
         strip = tk.Frame(main, bg=INK)
         strip.pack(fill="x")
         self.counts = {}
-        for label, color in (("总人数", "white"), ("总人次", "white"), ("正向", GREEN), ("反向", ORANGE),
-                             ("男", "#a7d4ff"), ("女", "#ffc2dc"), ("背面", ORANGE), ("未判定", "#e4ebf8")):
-            self.counts[label] = tk.Label(strip, bg=INK, fg=color, font=(FONT, -16, "bold"), pady=10)
+        for label, color in (("总人数", "white"), ("总人次", "white"), ("男", "#a7d4ff"),
+                             ("女", "#ffc2dc"), ("背面", ORANGE), ("未判定", "#e4ebf8")):
+            self.counts[label] = tk.Label(strip, bg=INK, fg=color, font=(FONT, -16, "bold"), pady=6)
+        base = tk.Frame(main, bg="#32455b")
+        base.pack(fill="x")
+        self.split_panels, self.split_labels = {}, {}
+        for key, color in zip(LABELS, (GREEN, ORANGE, "#e4ebf8")):
+            panel = self.split_panels[key] = tk.Frame(base, bg="#203249")
+            heading = self.counts[LABELS[key]] = tk.Label(panel, bg="#203249", fg=color,
+                                                         font=(FONT, -14, "bold"), pady=1)
+            heading.pack(fill="x")
+            line = self.split_labels[key] = tk.Label(panel, width=1, bg="#203249", fg="white",
+                                                    font=(FONT, -13), pady=2)
+            line.pack(fill="x")
         self.set_counts(0, 0)
         self.title = ttk.Label(main, text="添加视频或选择整个文件夹", width=10, foreground=MUTED)
         self.title.pack(fill="x", pady=(6, 5))
@@ -361,12 +399,20 @@ class App:
         for pane in (self.screen_options, self.cross_options):
             pane.pack_forget()
         (self.screen_options if self.screen else self.cross_options).pack(fill="x")
-        self.rule.configure(text="出现即计 · 每段内同一轨迹只计一次" if self.screen else "双向过线 · 每次穿越计一次")
+        self.axis_bar.pack_forget()
+        if self.screen:
+            self.axis_bar.pack(side="left")
+        self.rule.configure(text="出现即计 · 方向分项含背面" if self.screen else "双向过线 · 每次穿越计一次")
         self.example_btn.configure(text="加载右侧橱窗排除示例" if self.screen else "加载商场通道示例")
-        for item in self.counts.values():
-            item.pack_forget()
+        for label, item in self.counts.items():
+            if label not in LABELS.values():
+                item.pack_forget()
+        for key, panel in self.split_panels.items():
+            panel.pack_forget()
+            if key != "unknown" or self.screen:
+                panel.pack(side="left", fill="x", expand=True, padx=(1 if key != "forward" else 0, 0))
         names = (("总人数", "男", "女", "背面", "未判定") if self.screen else
-                 ("总人次", "正向", "反向", "男", "女", "未判定"))
+                 ("总人次", "男", "女", "未判定"))
         for key in names:
             self.counts[key].pack(side="left", expand=True)
         self.configure_columns(self.queue_panel.winfo_width())
@@ -446,7 +492,14 @@ class App:
         stats = f"男 {x['male']}    女 {x['female']}    {rear}未判定 {x['unknown']}"
         if x["all"] == "—":
             stats = "双击预览"
-        self.row_info.configure(text=reason or f"{stats}    ·    {x['clip']}")
+        data = self.progress.get(int(row), {})
+        matrix = data.get("motion" if self.screen else "breakdown", {})
+        if matrix:
+            stats = "\n".join(f"{LABELS[key]} {sum(c.values())}    ·    {split_text(c)}"
+                              for key, c in matrix.items())
+        else:
+            stats += f"    ·    {x['clip']}"
+        self.row_info.configure(text=reason or stats)
 
     def flip_all(self):
         self.mark_all("none" if len(self.checked) == len(self.videos) else "all")
@@ -518,6 +571,17 @@ class App:
         self.controls.append(widget)
         return var
 
+    def quick_train(self):
+        from quick_ui import open_quick, project_home
+        if not self.videos and not project_home().is_dir():
+            self.choose_folder()
+            if not self.videos:
+                return
+        videos = [p for i, p in enumerate(self.videos) if i in self.checked]
+        if not videos and self.videos:
+            return messagebox.showinfo("一键训练", "请勾选需要训练的录像。", parent=self.root)
+        open_quick(self.root, self.use_model, self.weights, videos)
+
     def open_trainer(self):
         from training_ui import open_training
         open_training(self.root, self.use_model, self.weights)
@@ -551,7 +615,8 @@ class App:
 
     def open_attributes(self):
         from attributes_ui import open_attributes
-        open_attributes(self.root)
+        from quick_ui import project_home
+        open_attributes(self.root, project_home())
 
     def merge(self):
         from report_ui import open_merge
@@ -829,12 +894,21 @@ class App:
                              else "复核上次结果")
         self.canvas.configure(cursor="arrow" if self.running else ("crosshair" if self.video else "hand2"))
 
-    def set_counts(self, forward, reverse, male=0, female=0, unknown=0, back=0):
+    def set_counts(self, forward, reverse, male=0, female=0, unknown=0, back=0, *, reset=True):
+        if reset:
+            self.directions = empty_motion()
         values = {"总人数": male+female+unknown+back, "总人次": forward+reverse, "正向": forward,
                   "反向": reverse, "男": male, "女": female, "背面": back, "未判定": unknown}
         for label, widget in self.counts.items():
+            if label in LABELS.values():
+                continue
             caption = "累计人数" if label == "总人数" else label
             widget.configure(text=f"{caption}  {values[label]:,}")
+        for key, counts in self.directions.items():
+            title = LABELS[key]
+            self.counts[title].configure(text=f"{title}  {sum(counts.values()):,}")
+            text = split_text(counts)
+            self.split_labels[key].configure(text=text, font=(FONT, -11 if len(text) > 21 else -13))
 
     def render(self, event=None):
         canvas = self.canvas
@@ -909,7 +983,7 @@ class App:
         if self.classify.get():
             get_classifier(model)
         return dict(videos=selected, root=self.source_root, count_mode=self.count_mode.get(), **default,
-                    overrides=custom, weights=self.weights,
+                    overrides=custom, weights=self.weights, screen_direction=AXES[self.axis.get()],
                     workers=workers, device=self.device.get().lower(),
                     confidence=confidence, skip_frames=stride, margin=margin, confirm_frames=confirm,
                     rearm_seconds=rearm, anchor="foot" if not self.screen and self.anchor.get()=="脚点" else "center",
@@ -962,9 +1036,10 @@ class App:
     def on_progress(self, data):
         i = self.run_indices[data["index"]]
         pic = data.pop("preview", None)
+        update_directions(self.directions, self.progress.get(i, {}), data, self.screen)
         self.progress[i] = data
         self.set_counts(*(sum(v.get(k, 0) for v in self.progress.values()) for k in
-                          ("forward","reverse","male","female","unknown","back")))
+                          ("forward","reverse","male","female","unknown","back")), reset=False)
         state = data["state"]
         ratio = min(1, data["frame"] / data["frames"]) if data["frames"] else 0
         text = {"running": f"检测 {ratio:.0%}", "done":"已完成", "error":"失败"}[state]

@@ -104,7 +104,10 @@ def main(run):
                 validation_image=image_path.name, detections=count, device=options["device"],
                 device_name=name, requested_device=options["requested_device"],
                 state_sha256=state_hash, initial_checkpoint=options.get("initial_checkpoint"))
-    (run / "verified.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+    # A quick-training candidate must survive quality comparison before it can
+    # be discovered as a warm start, even if the desktop process exits early.
+    marker = "quick_candidate.json" if options.get("candidate_only") else "verified.json"
+    (run / marker).write_text(json.dumps(info, indent=2), encoding="utf-8")
     report(f"已通过本地推理检查 · 验证集首张抽查识别 {count} 人。请用未参与训练的录像核对计数。")
 
 
