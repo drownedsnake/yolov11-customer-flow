@@ -6,7 +6,8 @@ from pathlib import Path
 from queue import Empty, Queue
 from tkinter import filedialog, messagebox, ttk
 
-from reporting import DIRECTIONS, LABELS, _date, _events, _label, merge_legacy, write_flow_report
+from reporting import (DIRECTIONS, LABELS, SCREEN_LABELS, _date, _events, _label,
+                       _screen_mode, merge_legacy, write_flow_report)
 
 
 def _export(window, button, action, complete):
@@ -95,6 +96,8 @@ def _snapshot(results):
 def _manual(row, frame, direction, label):
     if not 1 <= frame <= row["decoded_frames"]:
         raise ValueError("帧号应在本段录像范围内。")
+    if row.get("count_mode") == "screen":
+        direction = "screen"
     seconds = (frame - 1) * row["video_seconds"] / row["decoded_frames"] if row.get("video_seconds") else None
     stamp = _date(row.get("start_time"))
     if stamp and seconds is not None:
@@ -133,18 +136,26 @@ def _preview(path, row, frame, point):
     if scale < 1:
         img = cv2.resize(img, (max(1, round(img.shape[1] * scale)), max(1, round(img.shape[0] * scale))),
                          interpolation=cv2.INTER_AREA)
-    values = row.get("line")
-    if isinstance(values, str) and values:
+    screen_mode = row.get("count_mode") == "screen"
+    paths = [("roi", (121, 193, 255)), ("exclude_roi", (83, 78, 251))] if screen_mode else [
+        ("line", (55, 226, 185)), ("roi", (121, 193, 255))]
+    for key, color in paths:
+        values = row.get(key)
+        if not isinstance(values, str) or not values:
+            continue
         try:
             coords = [round(float(v)*scale) for v in values.split(",")]
             gate = list(zip(coords[::2], coords[1::2]))
+            if key != "line" and len(gate) > 2:
+                gate.append(gate[0])
             for a, b in zip(gate, gate[1:]):
-                cv2.line(img, a, b, (55, 226, 185), 2, cv2.LINE_AA)
-        except ValueError:
+                cv2.line(img, a, b, (30, 30, 30), 4, cv2.LINE_AA)
+                cv2.line(img, a, b, color, 2, cv2.LINE_AA)
+        except (ValueError, OverflowError):
             pass
     if point is not None and point[0] is not None:
         x, y = (round(v * scale) for v in point)
-        cv2.circle(img, (x, y), 12, (0, 130, 255), 3, cv2.LINE_AA)
+        cv2.circle(img, (x, y), 12, (190, 240, 92) if screen_mode else (0, 130, 255), 3, cv2.LINE_AA)
     return Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 
 
@@ -153,6 +164,8 @@ class _Review:
         self.win = win
         self.rows = _snapshot(results)
         self.available = [r for r in self.rows if not r.get("error")]
+        self.screen_mode = _screen_mode(self.rows)
+        self.labels = SCREEN_LABELS if self.screen_mode else LABELS
         self.output = Path(output)
         self.options, self.sources = options, sources
         self.pending = False
@@ -164,7 +177,7 @@ class _Review:
 
     def _layout(self):
         win = self.win
-        win.title("过线复核与补录")
+        win.title("画面人数复核与补录" if self.screen_mode else "过线复核与补录")
         win.geometry(f"{min(1170, win.winfo_screenwidth()-50)}x{min(760, win.winfo_screenheight()-90)}")
         win.minsize(850, 530)
         panel = ttk.Frame(win, padding=14)
@@ -190,14 +203,18 @@ class _Review:
         entry.pack(side="left", padx=4)
         entry.bind("<Return>", self.show_frame)
         ttk.Button(tools, text="定位", command=self.show_frame).pack(side="left", padx=(0, 8))
-        self.direction = ttk.Combobox(tools, values=list(DIRECTIONS.values()), width=7, state="readonly")
-        self.direction.pack(side="left", padx=4)
-        self.label = ttk.Combobox(tools, values=list(LABELS.values()), width=9, state="readonly")
+        self.direction = None
+        if not self.screen_mode:
+            self.direction = ttk.Combobox(tools, values=list(DIRECTIONS.values()), width=7, state="readonly")
+            self.direction.pack(side="left", padx=4)
+        self.label = ttk.Combobox(tools, values=list(self.labels.values()), width=9, state="readonly")
         self.label.pack(side="left", padx=4)
         left = ttk.Frame(panel)
         left.pack(side="left", fill="y", padx=(0, 9))
         self.table = ttk.Treeview(left, columns=("frame", "track", "direction", "label", "status"),
                                   show="headings", height=10, selectmode="browse")
+        if self.screen_mode:
+            self.table.configure(displaycolumns=("frame", "track", "label", "status"))
         for col, title, width in zip(self.table["columns"], ("帧号", "轨迹", "方向", "外观", "状态"),
                                      (77, 58, 60, 74, 70)):
             self.table.heading(col, text=title)
@@ -221,19 +238,27 @@ class _Review:
         self.table.delete(*self.table.get_children())
         self.entries = list(_events(self.row))
         valid = 0
+        counts = dict.fromkeys(self.labels, 0)
         for i, (event, direction, label, keep, status) in enumerate(self.entries):
-            self.table.insert("", "end", iid=str(i), values=(event[3], event[2] or "—", DIRECTIONS[direction],
-                                                          LABELS[label], status))
+            self.table.insert("", "end", iid=str(i), values=(event[3], event[2] or "—", DIRECTIONS.get(direction, ""),
+                                                          self.labels[label], status))
             valid += int(keep)
-        self.status.set(f"本段计入 {valid} 人次，共 {self.row.get('decoded_frames', 0)} 帧。"
-                        "选中事件后修改方向或分类。定位到漏计帧后可补录。复核仅影响新表。")
+            counts[label] += int(keep)
+        if self.screen_mode:
+            breakdown = "    ".join(f"{name} {counts[key]}" for key, name in self.labels.items())
+            self.status.set(f"本段计入 {valid} 人    ·    {breakdown}    ·    共 {self.row.get('decoded_frames', 0)} 帧\n"
+                            "绿色圆圈标出目标，橙线圈出有效区，红线圈出排除区。每条轨迹计一次，复核仅影响新表。")
+        else:
+            self.status.set(f"本段计入 {valid} 人次，共 {self.row.get('decoded_frames', 0)} 帧。"
+                            "选中事件后修改方向或分类。定位到漏计帧后可补录。复核仅影响新表。")
         if self.entries:
             chosen = str(min(index, len(self.entries)-1))
             self.table.selection_set(chosen)
             self.table.see(chosen)
         else:
-            self.direction.current(0)
-            self.label.current(2)
+            if self.direction is not None:
+                self.direction.current(0)
+            self.label.set(self.labels["unknown"])
             self.frame.set("1")
             self.show_frame()
 
@@ -242,8 +267,9 @@ class _Review:
             return
         self.selected = int(self.table.selection()[0])
         entry, direction, label, _, _ = self.entries[self.selected]
-        self.direction.set(DIRECTIONS[direction])
-        self.label.set(LABELS[label])
+        if self.direction is not None:
+            self.direction.set(DIRECTIONS[direction])
+        self.label.set(self.labels[label])
         self.frame.set(str(entry[3]))
         self.show_frame()
 
@@ -309,7 +335,8 @@ class _Review:
             self.screen.configure(image=self.photo, text="")
 
     def _choices(self):
-        return list(DIRECTIONS)[self.direction.current()], list(LABELS)[self.label.current()]
+        direction = "screen" if self.screen_mode else list(DIRECTIONS)[self.direction.current()]
+        return direction, list(self.labels)[self.label.current()]
 
     def apply(self):
         if self.selected is None:

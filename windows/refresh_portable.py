@@ -1,4 +1,4 @@
-"""Refresh only tracked application files in the verified 2.0.0 Windows runtime."""
+"""Refresh only tracked application files in the verified 2.1.0 Windows runtime."""
 import hashlib
 from io import BytesIO
 from pathlib import Path
@@ -9,8 +9,8 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = ROOT / "Flow26-Windows-x64.zip"
-BASE = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.0.0/"
-SOURCE_SHA256 = "9e7ec93822b289541c6a1391836ae8d6e629c5cc8dc8229f629af96101d71e2a"
+BASE = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.1.0/"
+SOURCE_SHA256 = "0c8f73d49a33d69895f96aae1b02bdfbe54499224ad399bfaefeeb65bc87f4c9"
 RUNTIME = ("Flow26/python/", "Flow26/gpu/", "Flow26/models/", "Flow26/Flow26.exe")
 
 
@@ -31,7 +31,7 @@ def download(target):
                     stream.write(block)
             path.unlink()
     if sha.hexdigest() != SOURCE_SHA256:
-        raise RuntimeError("The Flow26 2.0.0 archive does not match the tested release.")
+        raise RuntimeError("The Flow26 2.1.0 archive does not match the tested release.")
     print("Verified base:", sha.hexdigest(), flush=True)
 
 
@@ -81,6 +81,7 @@ def manifest(archive):
 
 def refresh(work):
     files = project_files()
+    files["Flow26/models/orientation.onnx"] = (ROOT / "models/orientation.onnx").read_bytes()
     zip_path = work / ARCHIVE.name
     download(zip_path)
     with ZipFile(zip_path) as archive:

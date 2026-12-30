@@ -109,7 +109,7 @@ def _run(options, output, report, messages):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Flow26    |    本地客流工作台    2.1")
+        root.title("Flow26    |    本地客流工作台    2.2")
         root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
         root.minsize(955, 605)
         root.configure(bg=PAPER)
@@ -120,7 +120,10 @@ class App:
         self.default_gate, self.overrides, self.progress, self.controls = {}, {}, {}, []
         self.running = self.closing = False
         self.messages = Queue()
-        self.mode = tk.StringVar(value="计数线")
+        self.exclusion = []
+        self.count_mode = tk.StringVar(value="screen")
+        self.mode = tk.StringVar(value="有效区")
+        self.run_mode = None
         self.custom = tk.BooleanVar()
         self.recursive = tk.BooleanVar(value=True)
         self.classify = tk.BooleanVar(value=True)
@@ -186,21 +189,28 @@ class App:
         for f, t in ((panel, "统计设置"), (forms, "出表"), (models, "模型与机位")):
             tabs.add(f, text=t)
         self.workers = self.field(panel, "并行进程（0 自动）", "0")
-        self.anchor = self.field(panel, "过线位置", "脚点", ["脚点", "框中心"])
         self.conf = self.field(panel, "检测置信度", "0.25")
         self.stride = self.field(panel, "帧间隔", "1")
-        self.margin = self.field(panel, "缓冲带（像素）", "5")
         self.confirm = self.field(panel, "连续确认帧", "2")
-        self.rearm = self.field(panel, "折返间隔（秒）", "0.8")
         self.threshold = self.field(panel, "男女判断阈值", "0.70")
-        self.check(panel, "统计男女与未判定", self.classify)
+        self.check(panel, "估计男女类别", self.classify)
+        self.cross_options = ttk.Frame(panel)
+        self.anchor = self.field(self.cross_options, "过线位置", "脚点", ["脚点", "框中心"])
+        self.margin = self.field(self.cross_options, "缓冲带（像素）", "5")
+        self.rearm = self.field(self.cross_options, "折返间隔（秒）", "0.8")
+        self.screen_options = ttk.Frame(panel)
+        self.hint(self.screen_options, "画面人数按每段视频的跟踪编号去重。默认连续识别 2 帧即计入，无需移动或过线。短暂遮挡后若跟踪编号改变，可能重复计数。")
+        self.hint(self.screen_options, "按多帧朝向区分背面，正面或侧面再判断男女。每条记录只归入一个类别，关闭男女估计仍会统计背面。")
         self.hint(panel, "按轨迹综合多帧作外观估计。不能确定的样本仍计入总数。人群密集建议逐帧检测。")
         self.place = self.field(forms, "商圈 / 地点", "", width=18)
         self.date_label = self.field(forms, "报表日期", "", width=18)
         self.start = self.field(forms, "首段开始", "", width=18)
-        self.back = self.field(forms, "背面方向", "未设置", ["未设置", "正向", "反向"])
+        self.back_fields = ttk.Frame(forms)
+        self.back = self.field(self.back_fields, "背面方向", "未设置", ["未设置", "正向", "反向"])
+        self.back_text = ttk.Frame(forms)
+        self.hint(self.back_text, "画面模式按人体朝向判断背面。男、女、背面、未判定四项合计等于总人数。")
         self.hint(forms, "连续录像可填起始时间，如 2026-12-25 08:30:00。按列表顺序累计各片实际时长。不连续请留空。报表日期仅用于标题。")
-        self.hint(forms, "按实际机位设置哪个方向背对镜头。未设置时背面人数留空。")
+        self.hint(self.back_fields, "按实际机位设置哪个方向背对镜头。未设置时背面人数留空。")
         self.check(forms, "附加旧表修正列", self.adjust)
         self.hint(forms, "80–120 人按 75%，超过 120 人按 2/3。原始人数和过线明细会保留。")
         devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in get_available_providers() else [])
@@ -212,24 +222,32 @@ class App:
         row.pack(fill="x")
         self.button(row, "选择 ONNX", self.choose_model).pack(side="left")
         self.button(row, "恢复默认", self.reset_model).pack(side="left", padx=6)
-        self.hint(models, "按机位保存计数折线与有效区域。用于同机位、不同分辨率的录像时，坐标按比例缩放。")
+        self.hint(models, "可保存有效区、排除区和计数线。同机位的录像按分辨率缩放。")
         row = ttk.Frame(models)
         row.pack(fill="x", pady=6)
         self.button(row, "保存机位", lambda: self.preset(True)).pack(side="left")
         self.button(row, "加载机位", lambda: self.preset(False)).pack(side="left", padx=6)
-        self.button(models, "加载商场通道示例", lambda: self.preset(False, example=True)).pack(anchor="w")
+        self.example_btn = self.button(models, "加载商场通道示例", lambda: self.preset(False, example=True))
+        self.example_btn.pack(anchor="w")
         self.hint(models, "默认编辑整批共享的机位。双击队列中的某段，勾选“单独设置”可仅为这段录像调整。")
         main = ttk.Frame(root)
         root.bind("<Configure>", self.resize_layout, add="+")
         main.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        chooser = ttk.Frame(main)
+        chooser.pack(fill="x", pady=(1, 9))
+        for label, kind in (("画面人数", "screen"), ("过线计数", "crossing")):
+            item = ttk.Radiobutton(chooser, text=label, variable=self.count_mode, value=kind,
+                                   command=self.change_count_mode)
+            item.pack(side="left", padx=(0, 18))
+            self.controls.append(item)
+        self.rule = ttk.Label(chooser, text="", foreground="#076451", font=(FONT, -13, "bold"))
+        self.rule.pack(side="right")
         strip = tk.Frame(main, bg=INK)
         strip.pack(fill="x")
-        self.counts = []
-        for label, color in (("总人次", "white"), ("正向", GREEN), ("反向", ORANGE),
-                             ("男", "#b4d9ff"), ("女", "#ffcee0"), ("未判定", "#d4ddea")):
-            item = tk.Label(strip, bg=INK, fg=color, font=(FONT, -16, "bold"), pady=10)
-            item.pack(side="left", expand=True)
-            self.counts.append((label, item))
+        self.counts = {}
+        for label, color in (("总人数", "white"), ("总人次", "white"), ("正向", GREEN), ("反向", ORANGE),
+                             ("男", "#a7d4ff"), ("女", "#ffc2dc"), ("背面", ORANGE), ("未判定", "#e4ebf8")):
+            self.counts[label] = tk.Label(strip, bg=INK, fg=color, font=(FONT, -16, "bold"), pady=10)
         self.set_counts(0, 0)
         self.title = ttk.Label(main, text="添加视频或选择整个文件夹", width=10, foreground=MUTED)
         self.title.pack(fill="x", pady=(6, 5))
@@ -245,21 +263,26 @@ class App:
         self.parallel_label.pack(side="right")
         tools = ttk.Frame(main)
         tools.pack(side="bottom", fill="x", pady=(6, 0))
-        for mode in ("计数线", "有效区"):
-            rb = ttk.Radiobutton(tools, text=mode, variable=self.mode, value=mode, command=self.switch_mode)
-            self.controls.append(rb)
-            rb.pack(side="left", padx=(0, 4))
-        for label, fn in (("撤销", self.undo), ("清除", self.clear), ("换向", self.swap), ("中线", self.center_line)):
-            btn = self.button(tools, label, fn)
-            btn.configure(width=5)
-            btn.pack(side="left", padx=2)
+        self.toolbars = {}
+        for kind, modes, commands in (
+            ("screen", ("有效区", "排除区"), [("全画面", self.full_frame), ("右侧橱窗", self.window_mask)]),
+            ("crossing", ("计数线", "有效区"), [("换向", self.swap), ("中线", self.center_line)])):
+            bar = self.toolbars[kind] = ttk.Frame(tools)
+            for mode in modes:
+                rb = ttk.Radiobutton(bar, text=mode, variable=self.mode, value=mode, command=self.switch_mode)
+                self.controls.append(rb)
+                rb.pack(side="left", padx=(0, 4))
+            for label, fn in [("撤销", self.undo), ("清除", self.clear)] + commands:
+                btn = self.button(bar, label, fn)
+                btn.configure(width=8 if len(label)==4 else 6 if len(label)>2 else 4)
+                btn.pack(side="left", padx=2)
         self.check(tools, "单独设置", self.custom, self.scope, side="right")
         self.canvas = tk.Canvas(main, bg="#111e30", width=1, height=1, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.render)
         self.canvas.bind("<Button-1>", self.click)
         self.canvas.bind("<Button-3>", lambda e: self.undo() if not self.running else None)
-        self.status.configure(text="同机位可共用计数线，不同机位请逐段设置或分批导入。")
+        self.change_count_mode()
         self.enable_controls()
         if last_model():
             self.use_model(last_model(), remember=False)
@@ -301,15 +324,15 @@ class App:
             ("Treeitem.image", {"side": "left", "sticky": "w"}),
             ("Treeitem.text", {"side": "left", "sticky": "w"})]})])
         style.map("Queue.Treeview", background=[("selected", "#d9f2eb")], foreground=[("selected", "#0b5348")])
-        self.table = ttk.Treeview(listing, columns=("clip","state","all","male","female","unknown"),
+        self.table = ttk.Treeview(listing, columns=("clip","state","all","male","female","back","unknown"),
                                   style="Queue.Treeview", height=5, selectmode="browse")
         self.table.column("#0", width=32, minwidth=32, stretch=False, anchor="center")
         self.table.heading("#0", text="选", command=self.flip_all)
         scroll = ttk.Scrollbar(listing, orient="vertical", command=self.table.yview)
         scroll.pack(side="right", fill="y")
         self.table.configure(yscrollcommand=scroll.set)
-        for col, title, size in zip(self.table["columns"], ("录像文件","状态","人次","男","女","待定"),
-                                     (132, 81, 48, 35, 35, 46)):
+        for col, title, size in zip(self.table["columns"], ("录像文件","状态","人数","男","女","背面","待定"),
+                                     (135, 75, 46, 34, 34, 44, 44)):
             self.table.heading(col, text=title)
             self.table.column(col, width=size, minwidth=105 if col=="clip" else size,
                               stretch=col=="clip", anchor="w" if col=="clip" else "center")
@@ -329,7 +352,74 @@ class App:
             return
         width = max(344, min(490, event.width-609))
         self.queue_panel.configure(width=width)
-        self.table.configure(displaycolumns="#all" if width >= 427 else ("clip","state","all"))
+        self.configure_columns(width)
+
+    def configure_columns(self, width):
+        cols = ["clip", "state", "all"]
+        if self.screen:
+            if width >= 450:
+                cols.extend(["male", "female", "back", "unknown"])
+            else:
+                cols.append("back")
+        elif width >= 410:
+            cols.extend(["male", "female", "unknown"])
+        self.table.configure(displaycolumns=cols)
+        self.table.heading("all", text="人数" if self.screen else "人次")
+
+    @property
+    def screen(self):
+        return self.count_mode.get() == "screen"
+
+    def change_count_mode(self):
+        kind = self.count_mode.get()
+        for name, widget in self.toolbars.items():
+            widget.pack_forget()
+            if name == kind:
+                widget.pack(side="left")
+        for pane in (self.screen_options, self.cross_options, self.back_text, self.back_fields):
+            pane.pack_forget()
+        (self.screen_options if self.screen else self.cross_options).pack(fill="x")
+        (self.back_text if self.screen else self.back_fields).pack(fill="x")
+        self.rule.configure(text="出现即计 · 每段内同一轨迹只计一次" if self.screen else "双向过线 · 每次穿越计一次")
+        self.example_btn.configure(text="加载右侧橱窗排除示例" if self.screen else "加载商场通道示例")
+        for item in self.counts.values():
+            item.pack_forget()
+        names = (("总人数", "男", "女", "背面", "未判定") if self.screen else
+                 ("总人次", "正向", "反向", "男", "女", "未判定"))
+        for key in names:
+            self.counts[key].pack(side="left", expand=True)
+        self.configure_columns(self.queue_panel.winfo_width())
+        self.mode.set("有效区" if self.screen else "计数线")
+        if self.run_mode and self.run_mode != kind:
+            self.set_counts(0, 0)
+            self.progress.clear()
+            self.bar["value"] = 0
+            for i in range(len(self.videos)):
+                self.table.item(str(i), values=(self.table.set(str(i), "clip"),
+                    "等待中" if i in self.checked else "未选择", "—", "—", "—", "—", "—"), tags=())
+            self.queue_stats()
+            self.row_details()
+        self.switch_mode()
+        self.enable_controls()
+
+    def window_mask(self):
+        if self.first is None:
+            return messagebox.showinfo("排除区", "请先加载录像。", parent=self.root)
+        src = Path(__file__).resolve().parent / "presets/shop-window.json"
+        mask = json.loads(src.read_text(encoding="utf8"))
+        self.exclusion = rescale(mask["exclude_roi"], mask["reference_size"], self.first.size)
+        self.mode.set("排除区")
+        self.save_gate()
+        self.switch_mode()
+        self.status.configure(text="已排除右侧橱窗示例区域。请对照预览，单击可重新画红框。")
+
+    def full_frame(self):
+        self.region.clear()
+        self.exclusion.clear()
+        self.mode.set("有效区")
+        self.save_gate()
+        self.switch_mode()
+
 
     def show_options(self, index):
         w = self.options_window
@@ -371,7 +461,8 @@ class App:
         row = self.table.selection()[0]
         x = self.table.set(row)
         reason = self.progress.get(int(row), {}).get("error")
-        stats = f"男 {x['male']}    女 {x['female']}    未判定 {x['unknown']}"
+        rear = f"背面 {x['back']}    " if self.screen else ""
+        stats = f"男 {x['male']}    女 {x['female']}    {rear}未判定 {x['unknown']}"
         if x["all"] == "—":
             stats = "双击预览"
         self.row_info.configure(text=reason or f"{stats}    ·    {x['clip']}")
@@ -488,10 +579,12 @@ class App:
     def review_events(self):
         from report_ui import open_review
         sources = {r["video"]: path for r, path in zip(self.results, self.run_videos, strict=True)}
-        open_review(self.root, self.results, self.output, sources=sources, **self.report_settings())
+        options = self.report_settings() if self.run_mode == self.count_mode.get() else self.run_report
+        open_review(self.root, self.results, self.output, sources=sources, **options)
 
     def report_settings(self):
-        return options_for_report(self.place.get(), self.date_label.get(), self.adjust.get(), self.back.get())
+        return options_for_report(self.place.get(), self.date_label.get(), self.adjust.get(),
+                                  "未设置" if self.screen else self.back.get())
 
     def choose_video(self):
         paths = filedialog.askopenfilenames(title="选择视频 · Ctrl+A 全选，Ctrl 或 Shift 多选", filetypes=[
@@ -527,8 +620,9 @@ class App:
         self.first, self.video = first, p
         self.overrides.clear()
         self.custom.set(False)
-        self.mode.set("计数线")
-        self.region = []
+        self.run_mode = None
+        self.mode.set("有效区" if self.screen else "计数线")
+        self.region, self.exclusion = [], []
         self.table.delete(*self.table.get_children())
         names = [f.name for f in files]
         self.keys = [f.relative_to(self.source_root).as_posix() for f in files] if self.source_root else names
@@ -536,7 +630,7 @@ class App:
             self.keys = [str(f) for f in files]
         for k, key in enumerate(self.keys):
             self.table.insert("", "end", iid=str(k), image=self.icons[True],
-                              values=(key, "读取异常" if k in bad else "等待中", "—", "—", "—", "—"))
+                              values=(key, "读取异常" if k in bad else "等待中", "—", "—", "—", "—", "—"))
         self.queue_stats()
         self.table.focus(str(i))
         self.table.selection_set(str(i))
@@ -564,15 +658,21 @@ class App:
         self.custom.set(str(path) in self.overrides)
         self.display_gate(self.overrides.get(str(path), self.default_gate))
         self.set_title(i)
-        self.mode.set("计数线")
+        self.mode.set("有效区" if self.screen else "计数线")
         self.switch_mode()
 
     def switch_mode(self):
         self.fresh = True
         self.preview = None
         who = "仅本片" if self.custom.get() else "整批共享"
-        tip = "沿入口依次点击两点或多点，右键撤销。箭头表示正向。" if self.mode.get() == "计数线" else (
-            "沿有效区域边缘依次点击至少三点，自动闭合。清除后统计全画面。")
+        if self.mode.get() == "计数线":
+            tip = "沿入口依次点击两点或多点，右键撤销。箭头表示正向。"
+        elif self.mode.get() == "排除区":
+            tip = "点击至少 3 点，圈出橱窗、模特等干扰区。红框内的行人框中心不计。"
+        elif self.screen and not self.region:
+            tip = "默认统计全画面，直接开始即可。可用排除区过滤橱窗模特。" if not self.exclusion else "已排除红框内的目标，可直接开始。"
+        else:
+            tip = "沿有效区边缘点击至少 3 点，自动闭合。清除后取消限制。"
         self.status.configure(text=f"{who}  ·  {tip}")
         self.render()
 
@@ -592,10 +692,12 @@ class App:
     def display_gate(self, data):
         self.points = rescale(data["line"], data["reference_size"], self.first.size)
         self.region = rescale(data["roi"], data["reference_size"], self.first.size)
+        self.exclusion = rescale(data.get("exclude_roi"), data["reference_size"], self.first.size)
         self.enable_controls()
 
     def current_gate(self):
-        return dict(line=list(self.points), roi=list(self.region), reference_size=list(self.first.size))
+        return dict(line=list(self.points), roi=list(self.region), exclude_roi=list(self.exclusion),
+                    reference_size=list(self.first.size))
 
     def save_gate(self):
         if not self.video:
@@ -613,29 +715,37 @@ class App:
             return messagebox.showinfo("机位", "请先加载录像。", parent=self.options_window)
         try:
             if save:
-                validate_gate(self.points, self.region)
+                from presence import validate_regions
+                validate_regions(self.region, self.exclusion)
+                if self.points or not self.screen:
+                    validate_gate(self.points, self.region)
                 fn = filedialog.asksaveasfilename(parent=self.options_window, title="保存机位", defaultextension=".json",
                                                    filetypes=[("机位设置", "*.json")])
                 if fn:
                     Path(fn).write_text(json.dumps(self.current_gate(), indent=2), encoding="utf8")
             else:
-                fn = (Path(__file__).resolve().parent / "presets/mall-passage.json" if example else
+                fn = (Path(__file__).resolve().parent / "presets" /
+                      ("shop-window.json" if self.screen else "mall-passage.json") if example else
                       filedialog.askopenfilename(parent=self.options_window, title="加载机位",
                                                  filetypes=[("机位设置", "*.json")]))
                 if not fn:
                     return
                 obj = json.loads(Path(fn).read_text(encoding="utf8"))
-                a, b = validate_gate(obj["line"], obj["roi"])
+                from presence import validate_regions
+                b, c = validate_regions(obj["roi"], obj.get("exclude_roi"))
+                a = validate_gate(obj["line"], obj["roi"])[0] if obj["line"] or not self.screen else ()
                 w, h = obj["reference_size"]
-                if min(w, h) < 2 or not all(0 <= x < w and 0 <= y < h for x, y in a+b):
+                if min(w, h) < 2 or not all(0 <= x < w and 0 <= y < h for x, y in a+b+c):
                     raise ValueError("计数线或有效区超出参考画面。")
                 self.display_gate(obj)
                 self.fresh = True
                 self.save_gate()
                 if example:
-                    self.anchor.set("脚点")
+                    if not self.screen:
+                        self.anchor.set("脚点")
                     self.hide_options()
-                    self.status.configure(text="商场通道示例 · 已按脚点设线，请对照入口调整。朝镜头为正向。")
+                    self.status.configure(text="已排除右侧橱窗，请按实际镜头重画红框。" if self.screen else
+                                          "商场通道示例 · 已按脚点设线，请对照入口调整。朝镜头为正向。")
         except Exception as exc:
             messagebox.showerror("机位设置错误", str(exc), parent=self.root)
 
@@ -643,7 +753,7 @@ class App:
         if self.first:
             w, h = self.first.size
             self.points = [(0, h//2), (w-1, h//2)]
-            self.mode.set("计数线")
+            self.mode.set("有效区" if self.screen else "计数线")
             self.fresh = True
             self.save_gate()
 
@@ -652,7 +762,7 @@ class App:
         self.save_gate()
 
     def editing(self):
-        return self.region if self.mode.get() == "有效区" else self.points
+        return {"有效区": self.region, "排除区": self.exclusion, "计数线": self.points}[self.mode.get()]
 
     def clear(self):
         self.editing().clear()
@@ -693,11 +803,16 @@ class App:
             self.action.configure(text=f"开始统计并出表   ·   已选 {len(self.checked)} 段")
         self.folder.state(["!disabled" if self.output and self.output.exists() and not self.running else "disabled"])
         self.review.state(["!disabled" if self.results and not self.running else "disabled"])
+        self.review.configure(text="复核与修正" if not self.results or self.run_mode == self.count_mode.get()
+                             else "复核上次结果")
         self.canvas.configure(cursor="arrow" if self.running else ("crosshair" if self.video else "hand2"))
 
-    def set_counts(self, forward, reverse, male=0, female=0, unknown=0):
-        for (label, widget), number in zip(self.counts, (forward+reverse, forward, reverse, male, female, unknown)):
-            widget.configure(text=f"{label}  {number:,}")
+    def set_counts(self, forward, reverse, male=0, female=0, unknown=0, back=0):
+        values = {"总人数": male+female+unknown+back, "总人次": forward+reverse, "正向": forward,
+                  "反向": reverse, "男": male, "女": female, "背面": back, "未判定": unknown}
+        for label, widget in self.counts.items():
+            caption = "累计人数" if label == "总人数" else label
+            widget.configure(text=f"{caption}  {values[label]:,}")
 
     def render(self, event=None):
         canvas = self.canvas
@@ -717,7 +832,9 @@ class App:
             return
         def screen(pts):
             return [(x+a, y+b) for a, b in rescale(pts, self.first.size, (w, h))]
-        for pts, closed, color in ((self.region, True, ORANGE), (self.points, False, GREEN)):
+        overlays = ((self.region, True, GREEN), (self.exclusion, True, "#ff7267")) if self.screen else (
+            (self.region, True, ORANGE), (self.points, False, GREEN))
+        for pts, closed, color in overlays:
             coords = screen(pts)
             if len(coords) >= 2:
                 path = coords + ([coords[0]] if closed and len(coords)>2 else [])
@@ -725,7 +842,7 @@ class App:
                 canvas.create_line(*path, fill=color, width=3, dash=(7, 3) if closed else ())
             for px, py in coords:
                 canvas.create_oval(px-5, py-5, px+5, py+5, fill="white", outline=INK, width=2)
-        coords = screen(self.points)
+        coords = [] if self.screen else screen(self.points)
         for (a,b),(c,d) in zip(coords, coords[1:]):
             midx, midy = (a+c)/2, (b+d)/2
             length = math.hypot(c-a, d-b)
@@ -742,8 +859,9 @@ class App:
         canvas.tag_raise("gate")
 
     def settings(self):
-        confidence, stride, margin = float(self.conf.get()), int(self.stride.get()), float(self.margin.get())
-        confirm, rearm = int(self.confirm.get()), float(self.rearm.get())
+        confidence, stride = float(self.conf.get()), int(self.stride.get())
+        margin = 0. if self.screen else float(self.margin.get())
+        confirm, rearm = int(self.confirm.get()), 0. if self.screen else float(self.rearm.get())
         threshold, workers = float(self.threshold.get()), int(self.workers.get())
         if not (0 < confidence <= 1 and stride >= 1 and 0 <= margin <= 1000 and 0.5 <= threshold <= 1
                 and 1 <= confirm <= 60 and 0 <= rearm <= 3600 and 0 <= workers <= 16):
@@ -751,9 +869,19 @@ class App:
         selected = [path for i,path in enumerate(self.videos) if i in self.checked]
         if not selected:
             raise ValueError("请在右侧待测列表中勾选视频。")
-        custom = {str(p): self.overrides[str(p)] for p in selected if str(p) in self.overrides}
-        for item in ([self.default_gate] if len(custom) < len(selected) else []) + list(custom.values()):
-            validate_gate(item["line"], item["roi"])
+        def effective(gate):
+            return dict(gate, line=[]) if self.screen else dict(gate, exclude_roi=[])
+        default = effective(self.default_gate)
+        custom = {str(p): effective(self.overrides[str(p)]) for p in selected if str(p) in self.overrides}
+        for item in ([default] if len(custom) < len(selected) else []) + list(custom.values()):
+            if self.screen:
+                from presence import validate_regions
+                validate_regions(item["roi"], item["exclude_roi"])
+            else:
+                validate_gate(item["line"], item["roi"])
+        if self.screen:
+            from orientation import get_orientation
+            get_orientation()
         start_time = datetime.fromisoformat(self.start.get().strip()) if self.start.get().strip() else None
         if start_time and start_time.tzinfo:
             raise ValueError("请输入不带时区的录像本地时间。")
@@ -761,11 +889,11 @@ class App:
         model = active_model() or BASE
         if self.classify.get():
             get_classifier(model)
-        return dict(videos=selected, root=self.source_root, **self.default_gate,
+        return dict(videos=selected, root=self.source_root, count_mode=self.count_mode.get(), **default,
                     overrides=custom, weights=self.weights,
                     workers=workers, start_time=start_time, device=self.device.get().lower(),
                     confidence=confidence, skip_frames=stride, margin=margin, confirm_frames=confirm,
-                    rearm_seconds=rearm, anchor="foot" if self.anchor.get()=="脚点" else "center",
+                    rearm_seconds=rearm, anchor="foot" if not self.screen and self.anchor.get()=="脚点" else "center",
                     classify=self.classify.get(), attribute_model=str(model), attribute_threshold=threshold)
 
     def toggle(self):
@@ -777,7 +905,7 @@ class App:
         try:
             options = self.settings()
         except Exception as exc:
-            messagebox.showerror("设置有误", f"{exc}\n请检查各片计数线、有效区和出表时间。", parent=self.root)
+            messagebox.showerror("设置有误", f"{exc}\n请检查统计参数、绘制区域和出表时间。", parent=self.root)
             return
         if options["start_time"] and len(options["videos"]) != len(self.videos):
             if not messagebox.askokcancel("核对录像时间", "只按所选视频的片长连续累计，跳过的时段不会计入时间。"
@@ -791,6 +919,7 @@ class App:
         self.launch(options, Path(output))
 
     def launch(self, options, output):
+        self.run_mode = options["count_mode"]
         self.run_videos = list(options["videos"])
         index = {p: i for i,p in enumerate(self.videos)}
         self.run_indices = [index[path] for path in self.run_videos]
@@ -802,7 +931,7 @@ class App:
         included = set(self.run_indices)
         for i in range(len(self.videos)):
             self.table.item(str(i), values=(self.table.set(str(i), "clip"),
-                            "等待中" if i in included else "已跳过", "—","—","—","—"),
+                            "等待中" if i in included else "已跳过", "—","—","—","—","—"),
                             tags=() if i in included else ("skip",))
         self.queue_stats()
         self.table.see(str(self.run_indices[0]))
@@ -822,13 +951,14 @@ class App:
         i = self.run_indices[data["index"]]
         pic = data.pop("preview", None)
         self.progress[i] = data
-        self.set_counts(*(sum(v[k] for v in self.progress.values()) for k in
-                          ("forward","reverse","male","female","unknown")))
+        self.set_counts(*(sum(v.get(k, 0) for v in self.progress.values()) for k in
+                          ("forward","reverse","male","female","unknown","back")))
         state = data["state"]
         ratio = min(1, data["frame"] / data["frames"]) if data["frames"] else 0
         text = {"running": f"检测 {ratio:.0%}", "done":"已完成", "error":"失败"}[state]
         self.table.item(str(i), values=(self.table.set(str(i), "clip"), text,
-                        data["forward"]+data["reverse"], data["male"], data["female"], data["unknown"]), tags=(state,))
+                        data["total_people"] if self.screen else data["forward"]+data["reverse"],
+                        data["male"], data["female"], data.get("back", 0), data["unknown"]), tags=(state,))
         fraction = sum(min(1, r["frame"]/r["frames"]) for r in self.progress.values()
                        if r["state"]=="running" and r["frames"])
         self.bar["value"] = 100 * (data["completed"]+fraction) / len(self.run_videos)
@@ -845,7 +975,11 @@ class App:
                 self.preview_index = i
             self.last_preview = now
             self.preview = Image.fromarray(cv2.cvtColor(pic, cv2.COLOR_BGR2RGB))
-            self.title.configure(text=f"实时预览   ·   {data['video']}     {data['frame']:,} / {data['frames']:,} 帧")
+            live = data.get("visible")
+            heading = ("当前画面  " + str(sum(live.values())) + " 人    "
+                       + f"男 {live['male']}    女 {live['female']}    背面 {live['back']}    未判定 {live['unknown']}"
+                       if live else "实时预览")
+            self.title.configure(text=f"{heading}    ·    {data['video']}    {data['frame']:,} / {data['frames']:,} 帧")
             self.render()
 
     def poll(self):
@@ -858,7 +992,7 @@ class App:
                 self.on_progress(data)
             elif kind == "results":
                 self.results = data
-                self.status.configure(text="正在汇总各视频和过线明细…")
+                self.status.configure(text="正在汇总各视频和统计明细…")
             else:
                 self.finish(kind, data)
                 return

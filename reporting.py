@@ -19,6 +19,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel
 
 LABELS = {"female": "女", "male": "男", "unknown": "未判定"}
+SCREEN_LABELS = {"male": "男", "female": "女", "back": "背面", "unknown": "未判定"}
 DIRECTIONS = {"forward": "正向", "reverse": "反向"}
 DETAIL = ["时间", "总人数", "背面人数", "女性人数", "男性人数"]
 SUMMARY = ["序号", "地点", "日期", "时间段", "时间", *DETAIL[1:],
@@ -35,7 +36,16 @@ def _check(stop):
 
 
 def _label(event):
-    return event[8] if len(event) > 8 and event[8] in LABELS else "unknown"
+    labels = SCREEN_LABELS if event[1] == "screen" else LABELS
+    return event[8] if len(event) > 8 and event[8] in labels else "unknown"
+
+
+def _screen_mode(results):
+    """A clip appearance and a crossing have incompatible totals and back counts."""
+    modes = {r.get("count_mode", "crossing") for r in results if not r.get("error")}
+    if len(modes) > 1:
+        raise ValueError("画面出现和过线统计的口径不同，请分别出表。")
+    return "screen" in modes if modes else any(r.get("count_mode") == "screen" for r in results)
 
 
 def _date(value):
@@ -79,17 +89,23 @@ def _stamp(event, start):
 def _events(result):
     """An edit is (new direction, new label, keep); raw model events stay unchanged."""
     edits = result.get("edits", {})
+    screen = result.get("count_mode") == "screen"
+    directions = ("screen",) if screen else DIRECTIONS
+    labels = SCREEN_LABELS if screen else LABELS
     for i, event in enumerate(result.get("events", [])):
         direction, label, keep = edits.get(i, (event[1], _label(event), True))
-        if direction not in DIRECTIONS or label not in LABELS:
-            raise ValueError("过线方向或分类无效。")
+        if event[1] not in directions or direction not in directions or label not in labels:
+            raise ValueError("统计方式或分类无效。")
         yield event, direction, label, keep, ("剔除" if not keep else "已复核" if i in edits else "自动")
     for event in result.get("additions", []):
+        if event[1] not in directions or event[8] not in labels:
+            raise ValueError("补录记录的统计方式或分类无效。")
         yield event, event[1], _label(event), True, "补录"
 
 
 def _split_video(result, back_direction, stop):
-    """Split coverage at local midnight, including dates with no crossings."""
+    """Split coverage at local midnight, including dates with no events."""
+    screen = result.get("count_mode") == "screen"
     start = _date(result.get("start_time"))
     seconds = float(result.get("video_seconds") or 0)
     if seconds < 0 or not math.isfinite(seconds):
@@ -103,7 +119,8 @@ def _split_video(result, back_direction, stop):
                                                cursor.tzinfo)) if cursor else None
         segment = (until - cursor).total_seconds() if cursor else seconds
         rows[cursor.date() if cursor else None] = _Row(
-            str(result["video"]), cursor, segment, back=0 if back_direction else None, forward=0, reverse=0)
+            str(result["video"]), cursor, segment, back=0 if screen or back_direction else None,
+            forward=None if screen else 0, reverse=None if screen else 0)
         if not cursor or until >= finish:
             break
         cursor = until
@@ -118,9 +135,10 @@ def _split_video(result, back_direction, stop):
         row = rows[key] if key in rows else rows[next(reversed(rows))]
         row.total += 1
         setattr(row, label, getattr(row, label) + 1)
-        setattr(row, direction, getattr(row, direction) + 1)
-        if direction == back_direction:
-            row.back += 1
+        if not screen:
+            setattr(row, direction, getattr(row, direction) + 1)
+            if direction == back_direction:
+                row.back += 1
     return list(rows.values())
 
 
@@ -166,7 +184,7 @@ def _period(rows, legacy):
 
 def _sheet_name(book, name):
     name = re.sub(r"[\\/:?*\[\]]", "-", name).strip(" '")[:31] or "分时明细"
-    keys = {key.casefold() for key in (*book.sheetnames, "汇总", "视频明细", "过线明细", "异常记录", "统计说明")}
+    keys = {key.casefold() for key in (*book.sheetnames, "汇总", "视频明细", "过线明细", "出现明细", "异常记录", "统计说明")}
     unique = name
     i = 1
     while unique.casefold() in keys:
@@ -200,7 +218,7 @@ def _append(ws, values, role="data", formats=None):
     ws.append(cells)
 
 
-def _sheet(book, name, title, headers, widths=()):
+def _sheet(book, name, title, headers, widths=(), hidden=()):
     ws = book.create_sheet(name)
     ws.freeze_panes = "B3"
     ws.sheet_view.showGridLines = False
@@ -214,26 +232,30 @@ def _sheet(book, name, title, headers, widths=()):
     for i in range(len(headers)):
         width = widths[i] if i < len(widths) else 16
         ws.column_dimensions[get_column_letter(i+1)].width = width
+        if headers[i] in hidden:
+            ws.column_dimensions[get_column_letter(i+1)].hidden = True
     ws.merged_cells.add(f"A1:{get_column_letter(len(headers))}1")
     _append(ws, [title], "title")
     _append(ws, headers, "header")
     return ws
 
 
-def _summary(book, groups, place, date_label, adjust, legacy, stop):
+def _summary(book, groups, place, date_label, adjust, legacy, stop, screen):
     extra = ADJUSTED + ROLLUP if adjust else []
-    title = " ".join(x for x in (place, date_label, "出入流量数据汇总") if x)
+    title = " ".join(x for x in (place, date_label, "画面出现人数汇总" if screen else "出入流量数据汇总") if x)
+    hidden = ("正向", "反向") if screen else ()
     headers = [*SUMMARY, *extra, "明细表"]
     summary = _sheet(book, "汇总", title, headers,
-                     [8, 22, 22, 26, 13, 12, 13, 13, 13, 21, 21, 25, 14, 12, 12] + [18]*len(extra) + [28])
+                     [8, 22, 22, 26, 13, 12, 13, 13, 13, 21, 21, 25, 14, 12, 12] + [18]*len(extra) + [28], hidden)
     all_rows = []
     for index, (name, rows) in enumerate(groups, start=1):
         _check(stop)
         all_rows.extend(rows)
         detail_name = _sheet_name(book, name)
         columns = DETAIL + ["未判定人数", "正向", "反向", "时长（秒）", "来源"]
-        ws = _sheet(book, detail_name, f"{place} {name} 人流数据明细",
-                    columns + (ADJUSTED if adjust else []), [27, 13, 13, 13, 13, 14, 11, 11, 16, 42])
+        kind = "画面出现人数明细" if screen else "人流数据明细"
+        ws = _sheet(book, detail_name, f"{place} {name} {kind}",
+                    columns + (ADJUSTED if adjust else []), [27, 13, 13, 13, 13, 14, 11, 11, 16, 42], hidden)
         stats = _rollup(rows, adjust)
         _append(summary, [index, place, name, _period(rows, legacy), *stats, detail_name],
                 formats={4: "0.0000"})
@@ -253,25 +275,43 @@ def _summary(book, groups, place, date_label, adjust, legacy, stop):
         _append(summary, ["无有效数据，详见异常记录"], "total")
 
 
-def _video_sheets(book, results, by_video, back_direction, stop):
+def _video_sheets(book, results, by_video, back_direction, stop, screen):
     headers = ["视频", "状态", "开始时间", "录像秒数", "处理秒数", "解码帧", "分析帧", "总人数", "背面人数",
-               "女性人数", "男性人数", "未判定人数", "正向", "反向", "行人模型", "分类模型", "计数线", "有效区域",
-               "位置", "缓冲像素", "阈值", "帧间隔", "设备", "原始过线人次"]
-    ws = _sheet(book, "视频明细", "视频处理清单 · 失败文件不计入汇总", headers,
-                [44, 12, 27, 14, 14, 12, 12, 13, 13, 13, 13, 14, 11, 11, 28, 28, 36, 36])
+               "女性人数", "男性人数", "未判定人数"]
+    widths = [44, 12, 27, 14, 14, 12, 12, 13, 13, 13, 13, 14]
+    if screen:
+        headers += ["行人模型", "分类模型", "朝向模型", "有效区域", "排除区域", "检测阈值", "分类阈值",
+                    "帧间隔", "设备", "原始轨迹数"]
+        widths += [28, 28, 28, 36, 36]
+        keys = ["model", "attribute_model", "orientation_model", "roi", "exclude_roi", "confidence",
+                "attribute_threshold", "skip_frames", "device"]
+    else:
+        headers += ["正向", "反向", "行人模型", "分类模型", "计数线", "有效区域",
+                    "位置", "缓冲像素", "阈值", "帧间隔", "设备", "原始过线人次"]
+        widths += [11, 11, 28, 28, 36, 36]
+        keys = ["model", "attribute_model", "line", "roi", "anchor", "margin", "confidence", "skip_frames", "device"]
+    ws = _sheet(book, "视频明细", "视频处理清单 · 失败文件不计入汇总", headers, widths)
     for result, rows in zip(results, by_video):
         _check(stop)
         if not rows:
             _append(ws, [result["video"], "失败"])
             continue
         stats = _rollup(rows, False)
-        keys = ["model", "attribute_model", "line", "roi", "anchor", "margin", "confidence", "skip_frames", "device"]
+        split = stats[8:9] if screen else stats[8:11]
         _append(ws, [result["video"], "完成", result.get("start_time"), result.get("video_seconds"),
                      result.get("processing_seconds"), result.get("decoded_frames"), result.get("processed_frames"),
-                     *stats[1:5], *stats[8:11], *(result.get(k) for k in keys), len(result.get("events", []))])
-    ws.auto_filter.ref = f"A2:X{len(results)+2}"
-    headers = ["视频", "计入", "方向", "轨迹编号", "帧号", "片内秒数", "过线时间", "横坐标", "纵坐标",
-               "外观分类", "模型分数", "背面映射", "复核状态", "原始方向", "原始分类"]
+                     *stats[1:5], *split, *(result.get(k) for k in keys), len(result.get("events", []))])
+    ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}{len(results)+2}"
+    if screen:
+        prefix, title = "出现明细", "画面出现记录 · 同一视频内每条稳定行人轨迹计一次"
+        labels = SCREEN_LABELS
+        headers = ["视频", "计入", "统计方式", "轨迹编号", "代表帧号", "片内秒数", "代表帧时间", "横坐标", "纵坐标",
+                   "外观分类", "模型分数", "背面标记", "复核状态", "原始分类"]
+    else:
+        prefix, title = "过线明细", "过线事件 · 同一人再次过线可再次计数"
+        labels = LABELS
+        headers = ["视频", "计入", "方向", "轨迹编号", "帧号", "片内秒数", "过线时间", "横坐标", "纵坐标",
+                   "外观分类", "模型分数", "背面映射", "复核状态", "原始方向", "原始分类"]
     count = 0
     per_sheet = LIMIT - 2
     for result in results:
@@ -282,24 +322,29 @@ def _video_sheets(book, results, by_video, back_direction, stop):
             if count % 256 == 0:
                 _check(stop)
             if count % per_sheet == 0:
-                name = "过线明细" + (f"-{count // per_sheet + 1}" if count else "")
-                ws = _sheet(book, name, "过线事件 · 同一人再次过线可再次计数", headers,
+                name = prefix + (f"-{count // per_sheet + 1}" if count else "")
+                ws = _sheet(book, name, title, headers,
                             [42, 10, 10, 12, 12, 14, 26, 12, 12, 12, 13, 12, 13, 13, 13])
             stamp = _stamp(event, start)
             raw = status != "补录"
-            _append(ws, [event[0], "是" if keep else "否", DIRECTIONS[direction], event[2], event[3], event[4],
+            if screen:
+                kind, back, original = "画面出现", int(label == "back"), []
+            else:
+                kind = DIRECTIONS[direction]
+                back = int(direction == back_direction) if back_direction else None
+                original = [DIRECTIONS[event[1]] if raw else None]
+            _append(ws, [event[0], "是" if keep else "否", kind, event[2], event[3], event[4],
                          stamp.isoformat(sep=" ", timespec="milliseconds") if stamp else None, event[6], event[7],
-                         LABELS[label], float(event[9]) if len(event) > 9 and event[9] is not None else None,
-                         int(direction == back_direction) if back_direction else None, status,
-                         DIRECTIONS[event[1]] if raw else None, LABELS[_label(event)] if raw else None],
+                         labels[label], float(event[9]) if len(event) > 9 and event[9] is not None else None,
+                         back, status, *original, labels[_label(event)] if raw else None],
                     formats={10: "0.000"})
             count += 1
-            ws.auto_filter.ref = f"A2:O{(count - 1) % per_sheet + 3}"
+            ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}{(count - 1) % per_sheet + 3}"
     if not count:
-        _sheet(book, "过线明细", "本批次无有效过线事件", headers)
+        _sheet(book, prefix, "本批次无有效出现记录" if screen else "本批次无有效过线事件", headers)
 
 
-def _notes(book, errors, adjust, back_direction, legacy):
+def _notes(book, errors, adjust, back_direction, legacy, screen):
     if errors:
         ws = _sheet(book, "异常记录", "以下输入未纳入统计", ["来源", "原因"], [44, 100])
         for row in errors:
@@ -309,6 +354,14 @@ def _notes(book, errors, adjust, back_direction, legacy):
     if legacy:
         _append(ws, ["旧表时长", "优先使用时长（秒）列。缺失时按相邻时间的正间隔中位数估算末行，单行默认 5 分钟。"])
         _append(ws, ["旧表口径", "沿用原表背面人数。未判定人数优先读原列，缺失时取总人数减女性与男性，最小为零。"])
+    elif screen:
+        _append(ws, ["总人数", "画面出现即统计，单段录像中每条稳定轨迹计一次，无需跨线。总人数等于男、女、背面和未判定之和。"])
+        _append(ws, ["背面人数", "按图像中的人体朝向估计。计入背面后，不再计入男、女或未判定。"])
+        _append(ws, ["外观分类", "按多帧外观估计男、女，无法确定的保留为未判定。识别结果受遮挡、距离和衣着影响。"])
+        _append(ws, ["轨迹", "各段单独跟踪。离开后重新进入、遮挡导致换号、相邻录像重复出现，均有可能重复计数。"])
+        _append(ws, ["范围", "默认统计整幅画面。设置有效区域后只统计区域内行人，排除区域内的目标不计入。"])
+        _append(ws, ["时间段", "按录像实际片长累计。按代表帧时间归入当天，未设置起始时间时只保留片内秒数。"])
+        _append(ws, ["复核", "出现明细保留原始分类和模型分数。剔除项不参与汇总，人工补录单独标记。"])
     else:
         _append(ws, ["总人数", "统计过线人次，不跨视频识别个人。正向与反向合计等于总人数。"])
         _append(ws, ["背面人数", f"按人工指定的{DIRECTIONS[back_direction]}过线人次估算，可与男女列重叠。"
@@ -323,6 +376,7 @@ def _notes(book, errors, adjust, back_direction, legacy):
 
 def _save(groups, results, by_video, output, place, date_label, adjust, back_direction, errors, stop):
     _check(stop)
+    screen = _screen_mode(results) if results is not None else False
     path = Path(output)
     if path.suffix.lower() != ".xlsx":
         raise ValueError("请保存为 .xlsx 工作簿。")
@@ -331,10 +385,10 @@ def _save(groups, results, by_video, output, place, date_label, adjust, back_dir
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as tmp:
         temp = Path(tmp.name)
     try:
-        _summary(book, groups, place, date_label, adjust, results is None, stop)
+        _summary(book, groups, place, date_label, adjust, results is None, stop, screen)
         if results is not None:
-            _video_sheets(book, results, by_video, back_direction, stop)
-        _notes(book, errors, adjust, back_direction, results is None)
+            _video_sheets(book, results, by_video, back_direction, stop, screen)
+        _notes(book, errors, adjust, back_direction, results is None, screen)
         book.save(temp)
         _check(stop)
         os.replace(temp, path)
@@ -386,7 +440,7 @@ def _tables(path):
         book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
         try:
             for ws in book:
-                if ws.title in {"视频明细", "统计说明", "异常记录"} or ws.title.startswith("过线明细"):
+                if ws.title in {"视频明细", "统计说明", "异常记录"} or ws.title.startswith(("过线明细", "出现明细")):
                     continue
                 yield ws.title, list(ws.values)
         finally:

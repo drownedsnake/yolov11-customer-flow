@@ -1,0 +1,236 @@
+"""Screen mode: one observation per confirmed local track, irrespective of motion."""
+from dataclasses import dataclass, field
+import math
+
+import cv2
+
+from crossing import _contains, _edges, validate_gate
+
+
+def validate_regions(roi=None, exclude_roi=None):
+    """Validate each optional polygon using the gate editor's polygon rules."""
+    def polygon(path):
+        if path is None:
+            return ()
+        try:
+            _, area = validate_gate(((0, 0), (1, 0)), path)
+            return area
+        except ValueError as exc:
+            raise ValueError("有效区和排除区各需至少 3 个不重复的点，边界不能自相交。") from exc
+    return polygon(roi), polygon(exclude_roi)
+
+
+def scale_regions(roi, exclude_roi, reference_size, width, height):
+    area, excluded = validate_regions(roi, exclude_roi)
+    rw, rh = reference_size if reference_size is not None else (width, height)
+    if min(rw, rh, width, height) < 2 or not math.isfinite(rw + rh):
+        raise ValueError("画面尺寸无效。")
+    if not all(0 <= x < rw and 0 <= y < rh for x, y in area + excluded):
+        raise ValueError("有效区或排除区超出画面范围。")
+    sx, sy = (width - 1) / (rw - 1), (height - 1) / (rh - 1)
+    return tuple(tuple((x*sx, y*sy) for x, y in path) for path in (area, excluded))
+
+
+def _crop(frame, track, tracks):
+    height, width = frame.shape[:2]
+    key, x, y, r, b = track
+    x, y = max(0, int(x)), max(0, int(y))
+    r, b = min(width, math.ceil(r)), min(height, math.ceil(b))
+    w, h = r - x, b - y
+    if w < 16 or h < 36 or not .9 <= h / w <= 6:
+        return None
+    overlap = max((max(0, min(r, right) - max(x, left)) * max(0, min(b, bottom) - max(y, top))
+                   for other, left, top, right, bottom in tracks if key != other), default=0) / (w*h)
+    if overlap > .55:
+        return None
+    crop = frame[y:b, x:r]
+    scale = min(1., 144 / w, 288 / h)
+    if scale < 1:
+        crop = cv2.resize(crop, (round(w*scale), round(h*scale)), interpolation=cv2.INTER_AREA)
+    else:
+        crop = crop.copy()
+    detail = cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_32F).var() ** .5
+    clipped = x <= 1 or r >= width-1 or y <= 1 or b >= height-1
+    quality = min(1., math.sqrt(w*h)/115) * (1-overlap)**2 * (.5 + .5*min(1., detail/24))
+    return crop, quality * (.55 if clipped else 1.)
+
+
+def _vote_gender(primary, female, threshold):
+    """Prefer reviewed local weights. The secondary model can fill uncertain gaps."""
+    label, score = primary
+    usable = label in ("male", "female") and .5 <= score <= 1
+    extra = 1 - female
+    certain = 0 <= female <= 1 and max(female, extra) >= max(.70, threshold)
+    if usable:
+        male = score if label == "male" else 1-score
+        if certain and score >= .65 and (male > .5) != (extra > .5):
+            return None
+        if score >= threshold or not certain:
+            return male
+        if (male > .5) == (extra > .5):
+            return (male + extra) / 2
+    return extra if certain else None
+
+
+@dataclass
+class _Track:
+    """Fixed-size evidence, at most two pending thumbnails before confirmation."""
+    last: int
+    hits: int = 0
+    pending: list = field(default_factory=list)
+    best: dict = field(default_factory=dict)
+    label: str = "unknown"
+    score: float = 0.
+    facing: int = 0
+    rear: int = 0
+    face_weight: float = 0.
+    rear_weight: float = 0.
+    rear_score: float = 0.
+    gender_weight: float = 0.
+    male_score: float = 0.
+    male: int = 0
+    female: int = 0
+
+    def remember(self, label, quality, point):
+        # Save only representative coordinates, never historic image arrays.
+        if label not in self.best or self.best[label][0] < quality:
+            self.best[label] = (quality, point)
+
+    def add(self, front, side, back, gender, weight, point):
+        face = max(front, side)
+        if not all(0 <= v <= 1 for v in (front, side, back)):
+            return
+        if max(face, back) < .5 or abs(back - face) < .1:
+            return
+        if back > face:
+            self.rear += 1
+            self.rear_weight += weight
+            self.rear_score += weight * back
+            self.remember("back", weight * back, point)
+        else:
+            self.facing += 1
+            self.face_weight += weight
+            if gender is None or gender == .5:
+                return
+            self.gender_weight += weight
+            self.male_score += weight * gender
+            if gender > .5:
+                self.male += 1
+                self.remember("male", weight * gender, point)
+            else:
+                self.female += 1
+                self.remember("female", weight * (1-gender), point)
+
+    def estimate(self, minimum, threshold):
+        if self.rear >= minimum and self.rear > self.facing and self.rear_weight > self.face_weight:
+            score = self.rear_score / self.rear_weight
+            if score >= .60:
+                return "back", score
+        if (self.facing > self.rear and self.face_weight > self.rear_weight
+                and self.male + self.female >= minimum):
+            male = self.male_score / self.gender_weight
+            if male >= threshold and self.male * 2 > self.facing:
+                return "male", male
+            if 1-male >= threshold and self.female * 2 > self.facing:
+                return "female", 1-male
+        return "unknown", 0.
+
+
+class ScreenCounter:
+    """Run the two classifiers in batches. Replace votes without incrementing totals."""
+    def __init__(self, orientation, classifier, threshold, rate, gap, confirm_frames, roi, exclude_roi):
+        if not isinstance(confirm_frames, int) or confirm_frames < 1:
+            raise ValueError("确认帧数须为正整数。")
+        self.area, self.exclude = _edges(roi, True), _edges(exclude_roi, True)
+        self.orientation, self.classifier = orientation, classifier
+        self.threshold, self.gap, self.confirm = threshold, gap, confirm_frames
+        self.interval = max(1, round(rate / 3))
+        self.tracks = {}
+        self.counts = dict(male=0, female=0, back=0, unknown=0)
+        self.events = []
+
+    def _classify(self, pending):
+        for start in range(0, len(pending), 24):
+            batch = pending[start:start+24]
+            crops = [item[1] for item in batch]
+            if hasattr(self.orientation, "predict_with_gender"):
+                views = self.orientation.predict_with_gender(crops)
+            else:
+                views = [(*view, .5) for view in self.orientation.predict(crops)]
+            facing = [i for i, (f, s, b, _) in enumerate(views) if max(f, s) >= .5 and max(f, s) >= b + .1]
+            predictions = {}
+            if self.classifier is not None and facing:
+                predictions = dict(zip(facing, self.classifier.predict([crops[i] for i in facing]), strict=True))
+            for i, ((track, _, quality, point), (f, s, b, female)) in enumerate(zip(batch, views, strict=True)):
+                gender = _vote_gender(predictions[i], female, self.threshold) if i in predictions else None
+                track.add(f, s, b, gender, quality, point)
+                self.counts[track.label] -= 1
+                track.label, track.score = track.estimate(min(2, self.confirm), self.threshold)
+                self.counts[track.label] += 1
+
+    def _retire(self, key):
+        track = self.tracks.pop(key)
+        if track.hits >= self.confirm:
+            frame, x, y = track.best[track.label][1]
+            self.events.append((frame, key, x, y, track.label, round(float(track.score), 4)))
+
+    def observe(self, frame, tracks, index, decoded):
+        selected, pending = [], []
+        for item in tracks:
+            key, x1, y1, x2, y2 = item
+            x, y = (x1+x2)/2, (y1+y2)/2
+            track = self.tracks.get(key)
+            if not _contains(self.area, (x, y)) or (self.exclude and _contains(self.exclude, (x, y))):
+                # A confirmed track stays alive outside the region. A later
+                # re-entry with the same ID must not create another event.
+                if track is not None and track.hits >= self.confirm:
+                    track.last = index
+                continue
+            if track is None or (track.hits < self.confirm and index != track.last + 1):
+                track = self.tracks[key] = _Track(index)
+            track.last = index
+            track.hits += 1
+            if track.hits == self.confirm:
+                self.counts["unknown"] += 1
+            point = decoded, round(x, 2), round(y, 2)
+            track.remember("unknown", 0., point)
+            selected.append((key, (x1, y1, x2, y2), (x, y)))
+            if track.hits <= 3 or track.hits == self.confirm or track.hits % self.interval == 0:
+                sample = _crop(frame, item, tracks)
+                if sample is not None:
+                    crop, quality = sample
+                    track.remember("unknown", quality, point)
+                    track.pending.append((crop, quality, point))
+                    if len(track.pending) > 2:
+                        track.pending.sort(key=lambda entry: entry[1], reverse=True)
+                        del track.pending[2:]
+            if track.hits >= self.confirm and track.pending:
+                pending.extend((track, *sample) for sample in track.pending)
+                track.pending.clear()
+        self._classify(pending)
+        for key in [k for k, t in self.tracks.items() if index - t.last >= self.gap]:
+            self._retire(key)
+        return selected
+
+    def visible(self, observations):
+        """Instantaneous confirmed observations, independent of the video ledger."""
+        values = dict.fromkeys(self.counts, 0)
+        for key, *_ in observations:
+            track = self.tracks[key]
+            if track.hits >= self.confirm:
+                values[track.label] += 1
+        return values
+
+    def captions(self, observations):
+        names = {"male": "M", "female": "F", "back": "Back", "unknown": "?"}
+        return {key: names[self.tracks[key].label] if self.tracks[key].hits >= self.confirm else "..."
+                for key, *_ in observations}
+
+    def finish(self, single_frame=False):
+        if single_frame and self.confirm > 1:
+            self.confirm = 1
+            self.counts["unknown"] = len(self.tracks)
+            self._classify([(t, *sample) for t in self.tracks.values() for sample in t.pending])
+        for key in list(self.tracks):
+            self._retire(key)
+        return sorted(self.events)

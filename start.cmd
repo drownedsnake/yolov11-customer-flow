@@ -25,6 +25,10 @@ if not exist "models\person-attributes.onnx" (
     ".venv\Scripts\python.exe" prepare_attributes.py
     if errorlevel 1 goto failed
 )
+if not exist "models\orientation.onnx" (
+    ".venv\Scripts\python.exe" prepare_orientation.py
+    if errorlevel 1 goto failed
+)
 if not exist "models\yolo26n.pt" (
     ".venv\Scripts\python.exe" train_local.py --prepare
     if errorlevel 1 goto failed

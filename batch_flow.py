@@ -15,6 +15,7 @@ import numpy as np
 
 from crossing import validate_gate
 from flow import analyze_video, _check_cancel
+from presence import validate_regions
 
 
 EXTENSIONS = {".mp4", ".avi", ".m4v", ".mov", ".mkv", ".wmv", ".webm", ".mpg", ".mpeg", ".ts"}
@@ -41,9 +42,9 @@ def worker_count(num_videos, workers=0, device="cpu"):
     return min(num_videos, workers or automatic, cores, 16)
 
 
-def _error(key, reason):
+def _error(key, reason, count_mode):
     return dict(video=key, error=reason, events=[], start_time=None, video_seconds=None,
-                forward=0, reverse=0, total_crossings=0, male=0, female=0, unknown=0,
+                count_mode=count_mode, total_people=0, back=0, forward=0, reverse=0, total_crossings=0, male=0, female=0, unknown=0,
                 processed_frames=0, decoded_frames=0, processing_seconds=0, realtime_factor=None,
                 width=0, height=0, roi="", line="", model="", attribute_model="")
 
@@ -55,7 +56,7 @@ def _execute(job, signal, emit):
     except InterruptedError:
         raise
     except Exception as exc:
-        return _error(key, str(exc) or type(exc).__name__)
+        return _error(key, str(exc) or type(exc).__name__, options["count_mode"])
 
 
 def _worker(channel, signal, threads, preview):
@@ -137,7 +138,7 @@ def _parallel(jobs, count, notify, stop, preview):
                 except (EOFError, OSError):
                     del active[channel]
                     channel.close()
-                    notify(job, "result", _error(job[2], "子进程提前退出，请检查视频或降低进程数。"))
+                    notify(job, "result", _error(job[2], "子进程提前退出，请检查视频或降低进程数。", job[3]["count_mode"]))
                     continue
                 if kind == "progress":
                     if data["preview"] is not None:
@@ -176,15 +177,17 @@ def _timeline(rows, current):
         current = current + timedelta(seconds=row["video_seconds"]) if row["video_seconds"] else None
 
 
-def run_batch(videos, line, *, reference_size, roi=None, root=None, workers=0,
+def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, workers=0,
               progress=None, stop=None, start_time=None, attribute_model=None,
-              classify=True, overrides=None, **options):
+              classify=True, overrides=None, count_mode="crossing", exclude_roi=None, **options):
     """Read clips concurrently, preserve supplied ordering and isolate damaged files.
 
     Gate coordinates are in reference_size (width, height) pixels. Overrides
-    use each file's path and can provide line, roi, and reference_size.
+    use each file's path and can provide line, roi, exclude_roi, and reference_size.
     """
     _check_cancel(stop)
+    if count_mode not in ("screen", "crossing"):
+        raise ValueError("计数模式无效。")
     files = [Path(path) for path in videos]
     if not files:
         raise ValueError("未选择视频。")
@@ -211,13 +214,19 @@ def run_batch(videos, line, *, reference_size, roi=None, root=None, workers=0,
         known.add(absolute)
         key = absolute.relative_to(root).as_posix() if root and absolute.is_relative_to(root) else absolute.as_posix()
         setting = overrides.get(str(path), overrides.get(str(absolute), {}))
-        gate, region = validate_gate(setting.get("line", line), setting.get("roi", roi))
+        if count_mode == "screen":
+            gate = ()
+            region, omit = validate_regions(setting.get("roi", roi), setting.get("exclude_roi", exclude_roi))
+        else:
+            gate, region = validate_gate(setting.get("line", line), setting.get("roi", roi))
+            omit = ()
         size = setting.get("reference_size", reference_size)
         if size is not None and (len(size) != 2 or not all(math.isfinite(v) and v >= 2 for v in size)):
             raise ValueError(f"{key} 的画面尺寸无效。")
-        if size and not all(0 <= x < size[0] and 0 <= y < size[1] for x, y in gate+region):
+        if size and not all(0 <= x < size[0] and 0 <= y < size[1] for x, y in gate+region+omit):
             raise ValueError(f"{key} 的计数线或区域超出画面范围。")
         jobs.append((index, absolute, key, dict(options, line=gate, roi=region, reference_size=size,
+                                                count_mode=count_mode, exclude_roi=omit,
                                                 attribute_model=attribute_model, classify=classify)))
     completed = 0
     results = [None] * len(jobs)
@@ -233,6 +242,8 @@ def run_batch(videos, line, *, reference_size, roi=None, root=None, workers=0,
             frame = data.get("frame", data.get("decoded_frames", 0))
             progress(dict(index=index, video=key, completed=completed, count=len(files), state=state,
                           error=data.get("error", ""), frame=frame, frames=data.get("frames", frame),
+                          count_mode=count_mode, total_people=data.get("total_people", 0), back=data.get("back", 0),
+                          visible=data.get("visible"),
                           forward=data.get("forward", 0), reverse=data.get("reverse", 0),
                           male=data.get("male", 0), female=data.get("female", 0),
                           unknown=data.get("unknown", 0), preview=data.get("preview")))

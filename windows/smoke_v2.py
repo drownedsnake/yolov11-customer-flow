@@ -80,6 +80,18 @@ def exercise_windows(tmp, paths, project):
             assert app.table.winfo_viewable() and table_left >= canvas_right, (
                 f"Expected list right of preview, {table_left=} {canvas_right=}. {diagnostic()}")
             assert app.checked == {0, 1} and not app.action.instate(["disabled"]), diagnostic()
+            assert app.screen and app.settings()["line"] == [] and app.counts["背面"].winfo_viewable()
+            app.preset(False, example=True)
+            assert app.exclusion and app.settings()["exclude_roi"] == app.exclusion
+            app.full_frame()
+            assert not app.settings()["exclude_roi"] and not app.settings()["roi"]
+            app.count_mode.set("crossing")
+            app.change_count_mode()
+            root.update()
+            assert app.settings()["line"] and app.counts["正向"].winfo_viewable()
+            app.count_mode.set("screen")
+            app.change_count_mode()
+            root.update()
             app.mark_all("none")
             assert not app.checked and app.action.instate(["disabled"]), diagnostic()
             app.mark_all("all")
@@ -103,7 +115,8 @@ def exercise_windows(tmp, paths, project):
             app.mark_all("invert")
             options = app.settings()
             assert app.checked == {1} and options["videos"] == paths[1:], diagnostic()
-            assert options["overrides"] == {str(paths[1]): app.current_gate()}, diagnostic()
+            assert options["overrides"] == {str(paths[1]): dict(app.current_gate(), line=[])}, diagnostic()
+            assert options["count_mode"] == "screen" and options["line"] == []
             app.launch(options, report)
             deadline = time.monotonic() + 180
             while app.running:
@@ -120,6 +133,7 @@ def exercise_windows(tmp, paths, project):
             assert report.is_file() and report.stat().st_size, diagnostic()
             book = load_workbook(report, read_only=True, data_only=True)
             try:
+                assert "出现明细" in book.sheetnames and "过线明细" not in book.sheetnames, book.sheetnames
                 names = [row[0] for row in list(book["视频明细"].values)[2:]]
                 assert names == [paths[1].name], f"Excel rows={names!r}. {diagnostic()}"
             finally:

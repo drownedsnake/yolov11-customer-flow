@@ -15,6 +15,7 @@ from openpyxl.utils import get_column_letter
 from crossing import CrossingCounter, GateCounter, points, validate_gate
 from detector import DEFAULT_MODEL, get_detector
 from tracking import PeopleTracker
+from presence import ScreenCounter, scale_regions
 
 
 def scale_gate(line, roi, reference_size, width, height):
@@ -93,16 +94,17 @@ class TrackViews:
         return label, round(float(confidence), 4)
 
 
-def draw(frame, line, observations, roi=None):
+def draw(frame, line, observations, roi=None, exclude_roi=None, captions=None):
     for track_id, box, point in observations:
         x1, y1, x2, y2 = map(round, box)
         cv2.rectangle(frame, (x1, y1), (x2, y2), (76, 222, 165), 2)
         cv2.circle(frame, tuple(map(round, point)), 4, (35, 165, 255), -1)
-        cv2.putText(frame, f"#{track_id}", (x1, max(y1-5, 18)),
+        caption = f"#{track_id}" if captions is None else f"#{track_id} {captions[track_id]}"
+        cv2.putText(frame, caption, (x1, max(y1-5, 18)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.58, (40, 160, 80), 2, cv2.LINE_AA)
-    for value, color in ((line, (255, 255, 255)), (roi, (35, 165, 255))):
+    for value, color in ((line, (255, 255, 255)), (roi, (35, 165, 255)), (exclude_roi, (75, 75, 245))):
         path = [tuple(map(round, p)) for p in points(value)]
-        if value is roi and path:
+        if value is not line and path:
             path.append(path[0])
         for a, b in zip(path, path[1:]):
             cv2.line(frame, a, b, (30, 30, 30), 5, cv2.LINE_AA)
@@ -118,13 +120,20 @@ def _check_cancel(stop):
         raise InterruptedError("已停止检测")
 
 
-def analyze_video(video, line, weights=None, output=None, device="cpu", confidence=0.25,
+def analyze_video(video, line=None, weights=None, output=None, device="cpu", confidence=0.25,
                   skip_frames=1, anchor="center", margin=3.0, progress=None, stop=None,
                   start_time=None, video_key=None, *, reference_size=None, roi=None,
                   rearm_seconds=None, confirm_frames=2, classify=False, attribute_model=None,
-                  attribute_threshold=0.7, activity=None):
+                  attribute_threshold=0.7, activity=None, count_mode="crossing", exclude_roi=None):
     """A detector is reused per worker. The tracker and counter are always new."""
     _check_cancel(stop)
+    if count_mode not in ("screen", "crossing"):
+        raise ValueError("计数模式无效。")
+    screen = count_mode == "screen"
+    if screen:
+        line, anchor = (), "center"
+    else:
+        exclude_roi = ()
     if not isinstance(skip_frames, int) or skip_frames < 1 or anchor not in {"center", "foot"}:
         raise ValueError("帧间隔应为正整数，计数位置应为 center 或 foot。")
     if output and Path(output).resolve() == Path(video).resolve():
@@ -141,6 +150,9 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
         classifier = get_classifier(attribute_model)
         if isinstance(getattr(classifier, "path", None), Path):
             attribute_model = classifier.path
+    if screen:
+        from orientation import get_orientation
+        orientation = get_orientation()
     cap = cv2.VideoCapture(str(video))
     started = perf_counter()
     decoded = processed = 0
@@ -158,7 +170,7 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
         gap = max(2, round((fps or 30) / skip_frames))
         tracker = PeopleTracker(confidence=confidence, max_age=gap-1)
         rate = (fps or 30) / skip_frames
-        views = TrackViews(classifier, attribute_threshold, rate) if classify else None
+        views = TrackViews(classifier, attribute_threshold, rate) if classify and not screen else None
         while True:
             _check_cancel(stop)
             ok, frame = cap.read()
@@ -169,15 +181,21 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
                 continue
             if not processed:
                 h, w = frame.shape[:2]
-                line, roi, scale = scale_gate(line, roi, reference_size, w, h)
-                margin *= scale
-                if rearm_seconds is None and not roi and len(line) == 2:
-                    counter = CrossingCounter(line[0]+line[1], margin=margin, max_gap=gap,
-                                              confirm_frames=confirm_frames)
+                if screen:
+                    roi, exclude_roi = scale_regions(roi, exclude_roi, reference_size, w, h)
+                    counter = ScreenCounter(orientation, classifier, attribute_threshold, rate, gap,
+                                            1 if total == 1 else confirm_frames, roi, exclude_roi)
+                    counts = counter.counts
                 else:
-                    pause = 0.8 if rearm_seconds is None else rearm_seconds
-                    counter = GateCounter(line, roi=roi, margin=margin, max_gap=gap,
-                                          confirm_frames=confirm_frames, rearm_frames=round(pause*rate))
+                    line, roi, scale = scale_gate(line, roi, reference_size, w, h)
+                    margin *= scale
+                    if rearm_seconds is None and not roi and len(line) == 2:
+                        counter = CrossingCounter(line[0]+line[1], margin=margin, max_gap=gap,
+                                                  confirm_frames=confirm_frames)
+                    else:
+                        pause = 0.8 if rearm_seconds is None else rearm_seconds
+                        counter = GateCounter(line, roi=roi, margin=margin, max_gap=gap,
+                                              confirm_frames=confirm_frames, rearm_frames=round(pause*rate))
             elif frame.shape[:2] != (h, w):
                 raise ValueError(f"{key} 视频中途改变了画面尺寸，请按分辨率分段处理。")
             processed += 1
@@ -187,30 +205,35 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
             if views:
                 views.retain(frame, tracks, processed)
             show = activity and (perf_counter() - last_preview >= 0.24 or decoded == total)
-            for track_id, x1, y1, x2, y2 in tracks:
-                x = (x1 + x2) / 2
-                y = min(y2, h-1) if anchor == "foot" else (y1 + y2) / 2
-                direction = counter.update(track_id, x, y, processed)
-                if direction:
-                    sec = (decoded - 1) / fps if fps else None
-                    timestamp = start_time + timedelta(seconds=sec) if start_time and fps else None
-                    label, score = views.classify(track_id, processed) if views else ("unknown", 0.)
-                    counts[label] += 1
-                    events.append((key, direction, track_id, decoded, round(sec, 3) if fps else None,
-                                   timestamp.isoformat(sep=" ", timespec="milliseconds") if timestamp else None,
-                                   float(round(x, 2)), float(round(y, 2)), label, score))
-                if progress or show:
-                    observations.append((track_id, (x1, y1, x2, y2), (x, y)))
+            if screen:
+                observations = counter.observe(frame, tracks, processed, decoded)
+            else:
+                for track_id, x1, y1, x2, y2 in tracks:
+                    x = (x1 + x2) / 2
+                    y = min(y2, h-1) if anchor == "foot" else (y1 + y2) / 2
+                    direction = counter.update(track_id, x, y, processed)
+                    if direction:
+                        sec = (decoded - 1) / fps if fps else None
+                        timestamp = start_time + timedelta(seconds=sec) if start_time and fps else None
+                        label, score = views.classify(track_id, processed) if views else ("unknown", 0.)
+                        counts[label] += 1
+                        events.append((key, direction, track_id, decoded, round(sec, 3) if fps else None,
+                                       timestamp.isoformat(sep=" ", timespec="milliseconds") if timestamp else None,
+                                       float(round(x, 2)), float(round(y, 2)), label, score))
+                    if progress or show:
+                        observations.append((track_id, (x1, y1, x2, y2), (x, y)))
             if progress or show:
-                draw(frame, line, observations, roi)
+                draw(frame, line, observations, roi, exclude_roi, counter.captions(observations) if screen else None)
+                forward, reverse = (0, 0) if screen else (counter.forward, counter.reverse)
                 if progress:
-                    progress(frame, decoded, total, counter.forward, counter.reverse)
+                    progress(frame, decoded, total, forward, reverse)
                 if show:
                     last_preview = perf_counter()
                     ratio = min(960 / w, 640 / h, 1.)
                     preview = cv2.resize(frame, (max(1, round(w*ratio)), max(1, round(h*ratio))))
-                    activity(dict(frame=decoded, frames=total, preview=preview, forward=counter.forward,
-                                  reverse=counter.reverse, **counts))
+                    activity(dict(frame=decoded, frames=total, preview=preview, forward=forward,
+                                  visible=counter.visible(observations) if screen else None,
+                                  reverse=reverse, count_mode=count_mode, total_people=sum(counts.values()), **counts))
         if not decoded:
             raise ValueError(f"视频没有可解码的帧：{video}")
         if total and decoded < total - max(2, total * 0.01):
@@ -219,10 +242,18 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
         cap.release()
 
     _check_cancel(stop)
+    if screen:
+        for frame_no, track_id, x, y, label, score in counter.finish(single_frame=decoded == 1):
+            sec = (frame_no - 1) / fps if fps else None
+            instant = start_time + timedelta(seconds=sec) if start_time and fps else None
+            events.append((key, "screen", track_id, frame_no, round(sec, 3) if fps else None,
+                           instant.isoformat(sep=" ", timespec="milliseconds") if instant else None, x, y, label, score))
     elapsed = perf_counter() - started
     seconds = decoded / fps if fps else 0
     result = dict(video=key, start_time=start_time.isoformat(sep=" ") if start_time else None,
-                  forward=counter.forward, reverse=counter.reverse, total_crossings=len(events),
+                  count_mode=count_mode, total_people=len(events), total_crossings=0 if screen else len(events),
+                  forward=0 if screen else counter.forward, reverse=0 if screen else counter.reverse,
+                  exclude_roi=_path_text(exclude_roi), orientation_model="orientation.onnx" if screen else "",
                   processed_frames=processed, video_seconds=round(seconds, 3),
                   processing_seconds=round(elapsed, 3),
                   realtime_factor=round(elapsed / seconds, 4) if seconds else None,
@@ -232,7 +263,11 @@ def analyze_video(video, line, weights=None, output=None, device="cpu", confiden
                   attribute_model=(Path(attribute_model).name if attribute_model else "default") if classify else "",
                   attribute_threshold=attribute_threshold, error="", events=events, **counts)
     if output:
-        write_report([result], output, stop)
+        if screen:
+            from reporting import write_flow_report
+            write_flow_report([result], output, stop=stop)
+        else:
+            write_report([result], output, stop)
     return result
 
 

@@ -1,4 +1,5 @@
 """Publish a fresh, fully verified GitHub Release, keeping prior public releases intact."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ import time
 
 from pack_release import digest
 
-TAG = "flow26-v2.1.0"
+TAG = "flow26-v2.2.0"
 
 
 def api(route, *args):
@@ -19,19 +20,20 @@ def main():
     if repo != "drownedsnake/yolov11-customer-flow" or os.environ["GITHUB_REF"] != "refs/heads/codex/local-yolo26":
         raise RuntimeError("Wrong release target")
     files = sorted(Path("uploads").iterdir())
-    assert {p.name for p in files} == {"Flow26-Setup.exe", "Flow26-Windows-x64.zip.001",
-                                       "Flow26-Windows-x64.zip.002", "SHA256SUMS.txt"}
+    assert {p.name for p in files} == {"Flow26-Setup.exe", "Flow26-Windows-x64-v2.2.0.zip.001",
+                                       "Flow26-Windows-x64-v2.2.0.zip.002", "SHA256SUMS.txt"}
     hashes = {p.name: "sha256:" + digest(p) for p in files}
     base = f"repos/{repo}/releases"
     if any(r["tag_name"] == TAG and not r["draft"] for r in api(base)):
         raise RuntimeError("This version is already public")
     ref = ["-f", f"tag_name={TAG}", "-f", f"target_commitish={sha}"]
-    release = api(base, "-X", "POST", *ref, "-f", "name=Flow26 2.1 · 客流统计与本地训练",
+    release = api(base, "-X", "POST", *ref, "-f", "name=Flow26 2.2 · 画面人数、男女与背面统计",
                   "-F", "body=@windows/RELEASE.md", "-F", "draft=true")
     rid = release["id"]
     assert release["draft"]
     print("Draft", rid, flush=True)
-    for p in files:
+
+    def upload(p):
         url = f"https://uploads.github.com/{base}/{rid}/assets?name={p.name}"
         print("Uploading", p.name, p.stat().st_size, flush=True)
         for attempt in range(3):
@@ -52,6 +54,8 @@ def main():
             time.sleep(8)
         else:
             raise RuntimeError(f"Upload failed for {p.name}")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(upload, files))
     uploaded = api(f"{base}/{rid}/assets")
     assert {a["name"]: a["digest"] for a in uploaded if a["state"] == "uploaded"} == hashes
     final = api(f"{base}/{rid}", "-X", "PATCH", *ref, "-F", "draft=false", "-f", "make_latest=true")
