@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
-from local_app import FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit
+from local_app import CREDIT, FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit
 from video_dataset import extract_videos, list_samples, save_labels
 
 AUTO_DEVICE = "行人检测训练 · 优先 NVIDIA，自动切换 CPU"
@@ -98,6 +98,8 @@ class Training:
         header = ttk.Frame(window)
         header.pack(fill="x", padx=16, pady=12)
         ttk.Label(header, text="一键训练" if quick else "本地模型训练", font=(FONT, -21, "bold")).pack(side="left")
+        self.credit = ttk.Label(header, text=CREDIT, foreground=MUTED, font=(FONT, -13))
+        self.credit.pack(side="left", padx=(12, 0))
         if quick:
             self.button(header, "合入往期项目", self.merge_history).pack(side="right")
         else:

@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageTk
 from ort_local import ort
 
 
+CREDIT = "copy@drownedsnake"
 INK, MUTED, PAPER = "#152338", "#52647a", "#f2f5f9"
 GREEN, ORANGE = "#5cf0be", "#ffc179"
 FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "sans-serif"
@@ -117,7 +118,7 @@ def _run(options, messages):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Flow26    |    本地客流工作台    2.3")
+        root.title("Flow26    |    本地客流工作台    2.3.1")
         root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
         root.minsize(955, 605)
         root.configure(bg=PAPER)
@@ -273,8 +274,12 @@ class App:
         self.title.pack(fill="x", pady=(6, 5))
         self.bar = ttk.Progressbar(main, maximum=100)
         self.bar.pack(side="bottom", fill="x", pady=(5, 0))
-        self.status = ttk.Label(main, width=10, foreground=MUTED)
-        self.status.pack(side="bottom", fill="x", pady=(7, 0))
+        footer = ttk.Frame(main)
+        footer.pack(side="bottom", fill="x", pady=(7, 0))
+        self.credit = ttk.Label(footer, text=CREDIT, foreground="#496479", font=(FONT, -13))
+        self.credit.pack(side="right", padx=(12, 0))
+        self.status = ttk.Label(footer, width=10, foreground=MUTED)
+        self.status.pack(side="left", fill="x", expand=True)
         short = ttk.Frame(main)
         short.pack(side="bottom", fill="x", pady=(9, 0))
         for idx, title in enumerate(("统计设置", "模型与机位")):

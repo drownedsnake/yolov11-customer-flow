@@ -72,6 +72,8 @@ def exercise_windows(tmp, paths, project):
                 messagebox, "showwarning", side_effect=unexpected_dialog):
             app = local_app.App(root)
             root.update()
+            assert app.credit.winfo_viewable() and app.credit.cget("text") == "copy@drownedsnake"
+            assert app.credit.winfo_width() >= app.credit.winfo_reqwidth()
             app.load_videos(paths, paths[0].parent)
             root.update()
             assert app.videos == paths and app.first.size == (192, 192), diagnostic()
@@ -132,6 +134,7 @@ def exercise_windows(tmp, paths, project):
             skipped = app.table.set("0", "state")
             assert "跳过" in skipped or "未选" in skipped, diagnostic()
             assert "完成" in app.table.set("1", "state"), diagnostic()
+            assert app.credit.winfo_viewable() and app.credit.cget("text") == "copy@drownedsnake"
             assert app.output is None and not report.exists(), diagnostic()
             dialog = app.report_dialog
             assert dialog.win.winfo_exists() and "back" not in dialog.fields, diagnostic()
@@ -180,6 +183,7 @@ def exercise_windows(tmp, paths, project):
             assert "男" in app.split_labels["forward"].cget("text") and "女" in app.split_labels["reverse"].cget("text")
             quick_project = tmp / "quick"
             quick = QuickTraining(tk.Toplevel(root), app.use_model, None, paths[1:], quick_project)
+            assert quick.credit.cget("text") == "copy@drownedsnake"
             quick.begin(paths[1:])
             while quick.task and not errors and time.monotonic() < deadline:
                 root.update()

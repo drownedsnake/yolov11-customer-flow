@@ -1,4 +1,4 @@
-"""Refresh only tracked application files in the verified 2.1.0 Windows runtime."""
+"""Refresh only tracked application files in the verified 2.2.1 Windows runtime."""
 import hashlib
 from io import BytesIO
 from pathlib import Path
@@ -9,8 +9,8 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = ROOT / "Flow26-Windows-x64.zip"
-BASE = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.1.0/"
-SOURCE_SHA256 = "0c8f73d49a33d69895f96aae1b02bdfbe54499224ad399bfaefeeb65bc87f4c9"
+BASE = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v2.2.1/"
+SOURCE_SHA256 = "9da5320fb6a401df608a6c59e2c72d5b344f56c9857d779a6e3acf9e86fcb262"
 RUNTIME = ("Flow26/python/", "Flow26/gpu/", "Flow26/models/", "Flow26/Flow26.exe")
 
 
@@ -19,7 +19,7 @@ def download(target):
     sha = hashlib.sha256()
     with target.open("xb") as stream:
         for part in ("001", "002"):
-            url = BASE + ARCHIVE.name + "." + part
+            url = BASE + "Flow26-Windows-x64-v2.2.1.zip." + part
             path = target.with_suffix("." + part)
             print("Downloading", url, flush=True)
             subprocess.run(["curl.exe", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
@@ -31,7 +31,7 @@ def download(target):
                     stream.write(block)
             path.unlink()
     if sha.hexdigest() != SOURCE_SHA256:
-        raise RuntimeError("The Flow26 2.1.0 archive does not match the tested release.")
+        raise RuntimeError("The Flow26 2.2.1 archive does not match the tested release.")
     print("Verified base:", sha.hexdigest(), flush=True)
 
 
@@ -81,11 +81,12 @@ def manifest(archive):
 
 def refresh(work):
     files = project_files()
-    files["Flow26/models/orientation.onnx"] = (ROOT / "models/orientation.onnx").read_bytes()
     zip_path = work / ARCHIVE.name
     download(zip_path)
     with ZipFile(zip_path) as archive:
         original = manifest(archive)
+        if "Flow26/models/orientation.onnx" not in original:
+            raise ValueError("Missing PP-Human model in the verified runtime")
         for folder in RUNTIME:
             if not any(path.startswith(folder) for path in original):
                 raise ValueError("Missing runtime: " + folder)
