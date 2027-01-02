@@ -24,13 +24,18 @@ class DesktopShortcut(unittest.TestCase):
         self.powershell("""
             $file = Join-Path $desk $env:TEST_LINK
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing shortcut" }
-            $link = (New-Object -ComObject WScript.Shell).CreateShortcut($file)
+            # WScript.Shell may replace non-ANSI characters with '?'.
+            # The Windows Explorer reader preserves Unicode and expands 8.3 names.
+            $shell = New-Object -ComObject Shell.Application
+            $link = $shell.Namespace($desk).ParseName($env:TEST_LINK).GetLink
             $exe = Join-Path $env:TEST_APP 'Flow26.exe'
-            if ($link.TargetPath -ne $exe -or $link.WorkingDirectory -ne $env:TEST_APP -or
-                $link.Arguments -or ($link.IconLocation -replace ', +', ',') -ne "$exe,0") {
-                throw "Invalid shortcut properties"
+            $icon = ''
+            $index = $link.GetIconLocation([ref]$icon)
+            if ($link.Path -ne $exe -or $link.WorkingDirectory -ne $env:TEST_APP -or
+                $link.Arguments -or $icon -ne $exe -or $index -ne 0) {
+                throw "Invalid link target $($link.Path), directory $($link.WorkingDirectory), icon $icon,$index"
             }
-        """, TEST_LINK=name, TEST_APP=str(directory))
+        """, TEST_LINK=name, TEST_APP=str(directory.resolve()))
 
     def repair(self, directory, ok=True):
         result = subprocess.run([SETUP, "/desktop", str(directory)], timeout=30)
