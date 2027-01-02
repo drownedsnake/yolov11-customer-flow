@@ -31,6 +31,9 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(attr.import_photos(self.project, src, "male"), (1, 1, 1))
         for label in ("male", "female"):
             self.assertEqual(attr.import_photos(self.project, src, label), (0, 2, 1))
+        notices = []
+        attr.import_photos(self.project, src, "female", progress=notices.append)
+        self.assertIn("2 张图片与已有分类冲突", notices[0])
         self.assertEqual([t for _, t, _ in attr._crops(self.project)], ["male"])
         with self.assertRaises(ValueError):
             attr.import_photos(self.project, src, "unknown")

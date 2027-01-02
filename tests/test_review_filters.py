@@ -15,7 +15,8 @@ def clip(name, labels, mode="screen"):
     direction = "screen" if mode == "screen" else "reverse"
     return dict(video=name, count_mode=mode, video_seconds=10, decoded_frames=250,
                 events=[(name, direction, i+1, 25*(i+1), i+1, None, 50, 100, label, None,
-                         "front", label, "forward" if label == "unknown" else "unknown")
+                         "back" if label == "back" else "front", "unknown" if label == "back" else label,
+                         "forward" if label == "unknown" else "unknown")
                         for i, label in enumerate(labels)])
 
 
@@ -23,7 +24,7 @@ class ReviewFilters(unittest.TestCase):
     def test_unknown_appearance_is_distinct_from_unknown_movement(self):
         row = clip("A", ["male", "unknown", "female", "unknown", "back"])
         row["edits"] = {1: ("screen", "unknown", False), 2: ("screen", "unknown", True)}
-        self.assertEqual(_unknown_ids(_events(row)), [2, 3])
+        self.assertEqual(_unknown_ids(_events(row)), [2, 3, 4])
 
     def test_global_next_wraps_around_and_skips_empty_clips(self):
         groups = [[], [1, 3], [], [0]]
@@ -105,6 +106,30 @@ class ReviewWindowTests(unittest.TestCase):
             finally:
                 workbook.close()
 
+    def test_unknown_filter_includes_only_unclassified_rear_or_turning_people(self):
+        row = clip("A", ["back", "unknown", "back"])
+        row["events"][0] = row["events"][0][:10]  # Old back bucket, no appearance.
+        row["events"][1] = (*row["events"][1][:10], "unknown", "female", "reverse")
+        row["events"][2] = (*row["events"][2][:10], "back", "male", "forward")
+        ui = self.open(row)
+        self.assertEqual(ui.table.get_children(), ("0",))
+        self.assertEqual((ui.table.set("0", "facing"), ui.label.get()), ("背面", "未判定"))
+        self.assertIn("其中背面 2", ui.status.get())
+        self.assertIn("女 1", ui.status.get())
+        ui.label.set("女")
+        ui.apply()
+        self.assertEqual(ui.table.get_children(), ())
+        self.assertIn("其中背面 2", ui.status.get())
+        self.assertIn("女 2", ui.status.get())
+        ui.only_unknown.set(False)
+        ui.filter_changed()
+        self.assertEqual(ui.table.set("0", "facing"), "背面")
+        self.assertEqual(ui.table.set("1", "label"), "女")
+        self.assertEqual(ui.table.set("2", "label"), "男")
+        ui.undo()
+        self.assertEqual(ui.label.get(), "未判定")
+        self.assertNotIn("edits", row)
+
     def test_crossing_direction_add_remove_and_undo(self):
         ui = self.open(clip("A", ["male", "unknown"], "crossing"))
         ui.direction.set("正向")
@@ -132,7 +157,7 @@ class ReviewWindowTests(unittest.TestCase):
         self.assertEqual(ui.row["edits"], {})
 
     def test_empty_filter_and_invalid_actions_have_feedback(self):
-        ui = self.open(clip("A", ["back", "male"]))
+        ui = self.open(clip("A", ["female", "male"]))
         self.assertTrue(ui.apply_button.instate(["disabled"]))
         ui.apply()
         self.assertIn("请先选中", ui.notice.get())

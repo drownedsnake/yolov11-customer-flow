@@ -20,3 +20,19 @@ Flow26 converts the FP32 graph to ONNX and exposes pooled features and
 a trainable sigmoid derived from a two-way softmax in prepare_alternates.py.
 The same script exports the Ultralytics YOLO26s detector to ONNX and
 builds the balanced PP-Human appearance classifier. See PA100K.txt.
+
+Video evaluation only (no raw photos, videos or annotations redistributed)
+Amir Rasouli, Iuliia Kotseruba and John K. Tsotsos, Are they going to cross?
+A benchmark dataset and baseline for pedestrian crosswalk behavior, ICCVW 2017.
+JAAD dataset, https://data.nvision2.eecs.yorku.ca/JAAD_dataset/
+MIT License, copyright (c) 2018 ykotseruba.
+The video fusion settings were compared on training and validation clips.
+For the diagnostic comparison, the official JAAD test subset used clip
+numbers 0124, 0135, 0150, 0187, 0203, 0213, 0221, 0223, 0224, 0251, 0253,
+0305, 0309, 0313, 0327 and 0332. Adult ground truth boxes and IDs only.
+Use ScreenCounter at source FPS, no ROI, confirmation 2, threshold 0.70,
+and a gap longer than the clip to keep a single observation per annotated
+ID after a temporary disappearance. Compare the appearance field of each
+track, including back views. This diagnostic sample was seen in development,
+and is not a blind field benchmark. Intel sample-videos provided separate
+unlabelled pipeline tests (CC BY 4.0, https://github.com/intel-iot-devkit/sample-videos).

@@ -229,7 +229,7 @@ class AttributeWindow:
         self.extra.pack(side="left")
         self.balanced = None
         if attributes.BALANCED.is_file():
-            self.balanced = self.button(bar, "均衡版", lambda: self.start("use", attributes.BALANCED))
+            self.balanced = self.button(bar, "轮廓辅助", lambda: self.start("use", attributes.BALANCED))
             self.balanced.pack(side="left", padx=6)
         self.button(bar, "导入属性模型", self.import_model).pack(side="right")
         ttk.Label(page, text="仅支持 Flow26 训练导出的 attributes.onnx。导入照片或录像请切回“训练样本”。",
@@ -308,7 +308,7 @@ class AttributeWindow:
         self.current = current
         name = "Intel 0238" if current == attributes.EXTRA else (current.parent.name if current else "Intel 0230")
         if current == attributes.BALANCED:
-            name = "均衡版"
+            name = "轮廓辅助"
         self.active.configure(text="当前分类模型  ·  " + name)
         self.tree.delete(*self.tree.get_children())
         self.paths.clear()

@@ -67,7 +67,7 @@ class UpdateTests(unittest.TestCase):
         self.opener.assert_not_called()
 
     def test_release_selection_numeric_order_and_canonical_url(self):
-        for tag in ("flow26-v2.3.3", "flow26-v2.4.0"):
+        for tag in ("flow26-v2.3.3", "flow26-v2.4.0", f"flow26-v{u.CURRENT}"):
             self.mock(release(tag))
             self.assertIsNone(u._latest())
         self.mock(release())
@@ -79,6 +79,17 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNone(req.data)
         self.assertIsNone(req.get_header("Authorization"))
         self.assertLessEqual(self.opener.call_args.kwargs["timeout"], 15)
+
+    def test_240_finds_and_caches_241_without_launching(self):
+        tag = "flow26-v2.4.1"
+        self.mock(release(tag), DATA)
+        with patch.object(u, "CURRENT", "2.4.0"), patch.object(u.os, "startfile", create=True) as launch:
+            info = u._latest()
+            self.assertEqual(info["tag"], tag)
+            path = u._download(info, None, threading.Event())
+            self.assertEqual(path, self.home / "Cache" / "Updates" / tag / "Flow26-Setup.exe")
+            self.assertEqual(path.read_bytes(), DATA)
+            launch.assert_not_called()
 
     def test_reject_unstable_foreign_or_malformed_metadata(self):
         for record in (release("v3.0.0"), release("flow26-v3.0.0-beta"), release("flow26-v3.01.0"),

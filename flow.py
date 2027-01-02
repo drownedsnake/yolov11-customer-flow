@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 from crossing import CrossingCounter, GateCounter, points, validate_gate
 from detector import DEFAULT_MODEL, get_detector
 from tracking import PeopleTracker
-from presence import SCREEN_DIRECTIONS, ScreenCounter, empty_breakdown, scale_regions, snapshot
+from presence import SCREEN_DIRECTIONS, ScreenCounter, empty_breakdown, scale_regions, snapshot, visibility
 
 
 def scale_gate(line, roi, reference_size, width, height):
@@ -55,9 +55,9 @@ class TrackViews:
             if bw < 14 or bh < 36 or (key not in self.views and len(self.views) >= 80):
                 continue
             area = bw * bh
-            overlap = max((max(0, min(x2, r)-max(x1, l)) * max(0, min(y2, b)-max(y1, t))
-                           for other, l, t, r, b in tracks if key != other), default=0) / area
-            if overlap > 0.55:
+            overlap, completeness = visibility((x1,y1,x2,y2), (height,width),
+                                               (row[1:5] for row in tracks if row[0] != key))
+            if not completeness:
                 continue
             scale = min(1., 144/bw, 288/bh)
             crop = frame[y1:y2, x1:x2]
@@ -71,17 +71,30 @@ class TrackViews:
             clipped = x1 <= 1 or x2 >= width-1 or y1 <= 1 or y2 >= height-1
             quality = math.sqrt(area) * (1-overlap)**2 * (0.5 + 0.5*detail) * (0.6 if clipped else 1.)
             samples = self.views.setdefault(key, [])
-            samples.append((index, quality, crop))
+            samples.append((index, quality, crop, completeness))
             del samples[:-5]
 
     def classify(self, track_id, index):
         samples = [v for v in self.views.get(track_id, ()) if index-v[0] <= self.ttl]
         if len(samples) < 2:
             return "unknown", 0.
+        if getattr(self.classifier, "use_cues", False) is True:
+            from appearance_cues import VideoEvidence, video_readings
+            evidence = VideoEvidence()
+            best = sorted((s for s in samples if s[2].shape[1] >= 20),
+                          key=lambda s: -s[1]*s[3])[:3]
+            if len(best) < 2:
+                return "unknown", 0.
+            scores = video_readings(self.classifier, [s[2] for s in best])
+            for (_, quality, crop, completeness), values in zip(best, scores, strict=True):
+                evidence.add(quality*completeness, crop.shape[1], completeness, values)
+            label, score, _ = evidence.estimate(2, self.threshold)
+            return label, round(score, 4)
         predictions = self.classifier.predict([v[2] for v in samples])
         votes = []
-        for (_, quality, _), (label, score) in zip(samples, predictions, strict=True):
+        for (_, quality, _, completeness), (label, score) in zip(samples, predictions, strict=True):
             if label in ("male", "female") and math.isfinite(score) and 0.5 <= score <= 1:
+                score = .5 + (score - .5)*completeness
                 votes.append((quality, score if label == "male" else 1-score))
         if len(votes) < 2:
             return "unknown", 0.
@@ -241,7 +254,7 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                                   visible=counter.visible(observations) if screen else None,
                                   breakdown=snapshot(breakdown), motion=snapshot(motion),
                                   screen_direction=screen_direction,
-                                  reverse=reverse, count_mode=count_mode, total_people=sum(counts.values()), **counts))
+                                  reverse=reverse, count_mode=count_mode, total_people=counts["male"] + counts["female"] + counts["unknown"], **counts))
         if not decoded:
             raise ValueError(f"视频没有可解码的帧：{video}")
         if total and decoded < total - max(2, total * 0.01):

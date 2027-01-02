@@ -19,7 +19,7 @@ import webbrowser
 import storage
 
 
-CURRENT = "2.4.0"
+CURRENT = "2.4.1"
 REPO = "drownedsnake/yolov11-customer-flow"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases"

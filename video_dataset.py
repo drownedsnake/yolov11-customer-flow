@@ -79,17 +79,23 @@ def attribute_suggestions(image, boxes, classifier):
     hints = ["unknown"] * len(boxes)
     if classifier is None or not boxes:
         return hints
+    from presence import visibility
     crops, indices = [], []
     for i, (x1, y1, x2, y2) in enumerate(boxes):
-        crop = image[math.floor(y1):math.ceil(y2), math.floor(x1):math.ceil(x2)]
+        x1, y1, x2, y2 = math.floor(x1), math.floor(y1), math.ceil(x2), math.ceil(y2)
+        _, quality = visibility((x1,y1,x2,y2), image.shape[:2],
+                                (other[:4] for j, other in enumerate(boxes) if j != i))
+        if not quality:
+            continue
+        crop = image[y1:y2, x1:x2]
         if crop.size:
             crops.append(crop)
-            indices.append(i)
+            indices.append((i, quality))
     for start in range(0, len(crops), 32):
         batch = crops[start:start+32]
         results = classifier.predict(batch)
-        for i, (value, score) in zip(indices[start:start+32], results, strict=True):
-            if value in CLASSES and 0.7 <= float(score) <= 1:
+        for (i, quality), (value, score) in zip(indices[start:start+32], results, strict=True):
+            if value in CLASSES and .5 <= float(score) <= 1 and .5 + (score-.5)*quality >= .7:
                 hints[i] = value
     return hints
 

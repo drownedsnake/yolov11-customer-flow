@@ -47,7 +47,7 @@ class ScreenTests(unittest.TestCase):
         self.det.detect.side_effect = [np.array(x, np.float32) for x in boxes]
         row = analyze_video(self.clip(len(boxes)), count_mode="screen", classify=classify, **options)
         self.assertEqual((row["forward"], row["reverse"], row["total_crossings"]), (0, 0, 0))
-        self.assertEqual(row["total_people"], sum(row[k] for k in ("male","female","back","unknown")))
+        self.assertEqual(row["total_people"], sum(row[k] for k in ("male","female","unknown")))
         self.assertEqual(row["total_people"], len(row["events"]))
         self.assertEqual(row["total_people"], len({e[2] for e in row["events"]}))
         self.assertTrue(all(e[1] == "screen" for e in row["events"]))
@@ -72,12 +72,12 @@ class ScreenTests(unittest.TestCase):
         self.process([[self.box]]*4, activity=records.append)
         self.assertEqual(records[-1]["visible"], dict(male=0, female=1, back=0, unknown=0))
 
-    def test_all_four_disjoint_labels_are_independent_of_position(self):
+    def test_back_is_also_included_in_the_three_appearance_totals(self):
         self.orientation.predict_with_gender.side_effect = lambda imgs: [BACK, BACK, FRONT, FRONT, SIDE, SIDE]
         self.classifier.predict.side_effect = lambda imgs: [("male", .93)]*2 + [("female", .89)]*2
         tiny = [180, 70, 190, 95, .93]
         row = self.process([[self.box,[76, 3, 122, 110, .86],[124, 5, 174, 114, .87],tiny]]*2)
-        self.assertEqual([row[x] for x in ("male","female","back","unknown")], [1,1,1,1])
+        self.assertEqual([row[x] for x in ("male","female","back","unknown")], [1,2,1,1])
         self.assertEqual([e[8] for e in row["events"]], ["back", "male", "female", "unknown"])
         self.assertEqual(row["orientation_model"], "orientation.onnx")
 
@@ -125,7 +125,7 @@ class ScreenTests(unittest.TestCase):
         self.assertTrue(any(i["state"]=="running" and i["total_people"] for i in notifications))
         for data in notifications:
             self.assertEqual(data["count_mode"],"screen")
-            self.assertEqual(data["total_people"],sum(data[x] for x in ("male","female","back","unknown")))
+            self.assertEqual(data["total_people"],sum(data[x] for x in ("male","female","unknown")))
 
     def test_no_double_count_on_reentry_and_bounded_storage(self):
         frame = np.zeros((150, 200, 3), np.uint8)

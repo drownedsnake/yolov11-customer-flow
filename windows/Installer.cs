@@ -17,17 +17,18 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Flow26 本地客流分析与训练")]
 [assembly: AssemblyProduct("Flow26")]
-[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyVersion("2.4.1.0")]
 [assembly: AssemblyCopyright("copyright@drownedsnake")]
 
 internal sealed class InstallEngine
 {
+    internal const string VersionName = "2.4.1";
 #if RUNTIME_233
     // The small standalone update gets only the runtime from the previous signed-off
     // release. Its application, installer scripts and launcher are never extracted.
     private const string RuntimeVersion = "2.3.3";
 #else
-    private const string RuntimeVersion = "2.4.0";
+    private const string RuntimeVersion = VersionName;
 #endif
     private const string Root = "https://github.com/drownedsnake/yolov11-customer-flow/releases/download/flow26-v" + RuntimeVersion + "/";
     private const string Archive = "Flow26-Windows-x64-v" + RuntimeVersion + ".zip";
@@ -99,7 +100,7 @@ internal sealed class InstallEngine
             Update(start, status + (attempt > 1 ? "  ·  重试 " + (attempt - 1) : ""), true);
             long offset = output.Position - position;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(Root + name);
-            req.UserAgent = "Flow26-Setup/2.4.0";
+            req.UserAgent = "Flow26-Setup/" + VersionName;
             req.Timeout = 30000;
             req.ReadWriteTimeout = 45000;
             if (offset > 0) req.AddRange(offset);
@@ -258,10 +259,28 @@ internal sealed class InstallEngine
         }
     }
 
+    // A verified in-app download can be four directories below the previous
+    // installation on a custom drive. Never search arbitrary ancestor folders.
+    internal static string UpdateOrigin()
+    {
+        DirectoryInfo folder = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        foreach (string part in new string[] { "flow26-v" + VersionName, "Updates", "Cache", "Flow26Data" })
+        {
+            if (folder == null || !String.Equals(folder.Name, part, StringComparison.OrdinalIgnoreCase))
+                return null;
+            folder = folder.Parent;
+        }
+        if (folder == null || folder.Parent == null || !File.Exists(Path.Combine(folder.FullName, "Flow26.exe")))
+            return null;
+        return folder.FullName;
+    }
+
     private bool TryUpgrade(string parent, string stage)
     {
         string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow26");
         string[] folders = {
+            Path.Combine(parent, "v2.4.0"), Path.Combine(standard, "v2.4.0"), Path.Combine(source, "v2.4.0"),
+            UpdateOrigin(),
             Path.Combine(parent, "v2.3.3"), Path.Combine(standard, "v2.3.3"), Path.Combine(source, "v2.3.3"),
             Path.Combine(parent, "v2.3.2"), Path.Combine(standard, "v2.3.2"), Path.Combine(source, "v2.3.2"),
             Path.Combine(parent, "v2.3.1"), Path.Combine(standard, "v2.3.1"), Path.Combine(source, "v2.3.1"),
@@ -274,6 +293,7 @@ internal sealed class InstallEngine
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string folder in folders)
         {
+            if (folder == null) continue;
             string old = Path.GetFullPath(folder).TrimEnd(Separator);
             if (!visited.Add(old) || !File.Exists(Path.Combine(old, "Flow26.exe"))) continue;
             try
@@ -282,6 +302,9 @@ internal sealed class InstallEngine
                 // This only identifies the source for diagnostics. CopyRuntime verifies
                 // every byte against the same embedded manifest for all supported versions.
                 string name = Path.GetFileName(old);
+                bool from240 = String.Equals(name, "v2.4.0", StringComparison.OrdinalIgnoreCase)
+                    || (!String.Equals(name, "v2.3.3", StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(Path.Combine(old, "app_update.py")));
                 bool from233 = String.Equals(name, "v2.3.3", StringComparison.OrdinalIgnoreCase)
                     || File.Exists(Path.Combine(old, "storage.py"));
                 bool from232 = String.Equals(name, "v2.3.2", StringComparison.OrdinalIgnoreCase);
@@ -293,7 +316,8 @@ internal sealed class InstallEngine
                 bool from220 = String.Equals(name, "v2.2.0", StringComparison.OrdinalIgnoreCase)
                     || (!String.Equals(name, "v2.1.0", StringComparison.OrdinalIgnoreCase)
                         && File.Exists(Path.Combine(old, "orientation.py")));
-                Update(99, from233 ? "REUSED_V233  ·  已离线复用校验通过的 2.3.3 运行环境"
+                Update(99, from240 ? "REUSED_V240  ·  已离线复用校验通过的 2.4.0 运行环境"
+                                   : from233 ? "REUSED_V233  ·  已离线复用校验通过的 2.3.3 运行环境"
                                    : from232 ? "REUSED_V232  ·  已离线复用校验通过的 2.3.2 运行环境"
                                    : from231 ? "REUSED_V231  ·  已离线复用校验通过的 2.3.1 运行环境"
                                    : from230 ? "REUSED_V230  ·  已离线复用校验通过的 2.3.0 运行环境"
@@ -375,6 +399,7 @@ internal sealed class InstallEngine
             "models/orientation.onnx", "orientation.py", "app_help.py", "learning_ui.py",
             "models/yolo26s.onnx", "models/person-attributes-0238.onnx", "models/attributes-balanced.onnx",
             "app_menu.py", "app_update.py", "balanced_attributes.py", "licenses/PA100K.txt",
+            "silhouette.py", "appearance_cues.py", "presets/appearance-cues.json", "models/parts.onnx",
             "models/flow26n-person.onnx", "models/person-attributes.onnx", "models/yolo26n.pt",
             "python/Lib/site-packages/torch/lib/torch_cpu.dll", "gpu/torch/lib/torch_cuda.dll"
         };
@@ -473,7 +498,7 @@ internal sealed class Setup : Form
         title.ForeColor = ink;
         Add(title, 24, 18, 285, 49);
         Label version = new Label();
-        version.Text = "v2.4.0     /     Windows  x64";
+        version.Text = "v" + InstallEngine.VersionName + "     /     Windows  x64";
         version.ForeColor = muted;
         version.TextAlign = ContentAlignment.MiddleRight;
         Add(version, 293, 24, 247, 31);
@@ -488,8 +513,11 @@ internal sealed class Setup : Form
         caption.Text = "安装位置    ·    训练数据及报表存放在此目录下的 Flow26Data";
         Add(caption, 26, 134, 502, 24);
         folder.ReadOnly = true;
-        folder.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                   "Flow26", "v2.4.0");
+        string origin = InstallEngine.UpdateOrigin();
+        string parent = origin == null
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow26")
+            : Path.GetDirectoryName(origin);
+        folder.Text = Path.Combine(parent, "v" + InstallEngine.VersionName);
         Add(folder, 28, 160, 420, 29);
         browse.Text = "更改位置";
         browse.FlatStyle = secondary.FlatStyle = FlatStyle.Flat;
@@ -500,7 +528,7 @@ internal sealed class Setup : Form
             {
                 dialog.Description = "选择保存 Flow26 的上级文件夹";
                 if (dialog.ShowDialog(this) == DialogResult.OK)
-                    folder.Text = Path.Combine(dialog.SelectedPath, "Flow26", "v2.4.0");
+                    folder.Text = Path.Combine(dialog.SelectedPath, "Flow26", "v" + InstallEngine.VersionName);
             }
         };
         shortcut.Checked = true;
@@ -620,7 +648,7 @@ internal sealed class Setup : Form
                                         new object[] { destination });
             link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
             string name = Path.Combine(desktop, "Flow26.lnk");
-            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v2.4.0.lnk");
+            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v" + InstallEngine.VersionName + ".lnk");
             File.Move(temp, name);
         }
         finally

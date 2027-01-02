@@ -8,7 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tkinter import filedialog, messagebox, ttk
 
-from reporting import (DIRECTIONS, LABELS, MOVEMENT, SCREEN_LABELS, _date, _events, _screen_details,
+from reporting import (DIRECTIONS, FACING, LABELS, MOVEMENT, _date, _events, _screen_details,
                        _screen_mode, merge_legacy)
 from save_report import choose_workbook, workbook_path
 from storage import monthly_reports
@@ -191,7 +191,7 @@ class _Review:
         self.rows = _snapshot(results)
         self.available = [r for r in self.rows if not r.get("error")]
         self.screen_mode = _screen_mode(self.rows)
-        self.labels = SCREEN_LABELS if self.screen_mode else LABELS
+        self.labels = {key: LABELS[key] for key in ("male", "female", "unknown")}
         self.save_review, self.sources = save_review, sources
         self.draft = None
         self.pending = False
@@ -263,10 +263,13 @@ class _Review:
         self.label.pack(side="left", padx=4)
         left = ttk.Frame(panel)
         left.pack(side="left", fill="y", padx=(0, 9))
-        self.table = ttk.Treeview(left, columns=("frame", "track", "direction", "label", "status"),
+        columns = [("frame", "帧号", 68), ("track", "轨迹", 58), ("direction", "方向", 80)]
+        if self.screen_mode:
+            columns.append(("facing", "朝向", 80))
+        columns.extend([("label", "外观", 66), ("status", "状态", 65)])
+        self.table = ttk.Treeview(left, columns=tuple(col for col, *_ in columns),
                                   show="headings", height=10, selectmode="browse")
-        for col, title, width in zip(self.table["columns"], ("帧号", "轨迹", "方向", "外观", "状态"),
-                                     (82, 60, 80, 76, 72)):
+        for col, title, width in columns:
             self.table.heading(col, text=title)
             self.table.column(col, width=width, anchor="center", stretch=False)
         bar = ttk.Scrollbar(left, command=self.table.yview, orient="vertical")
@@ -328,16 +331,24 @@ class _Review:
         self.tally.set(f"本段未判定 {len(self.unknown[self.clip])}    /    全批 {total_unknown}    ·    "
                        "未判定计入总人数，与行进方向分开统计。")
         counts = dict.fromkeys(self.labels, 0)
+        rear_count = 0
         visible = []
         for i, (event, direction, label, keep, status) in enumerate(self.entries):
             counts[label] += int(keep)
+            if self.screen_mode:
+                movement, facing, _ = _screen_details(event, label)
+                rear_count += int(keep and facing == "back")
+                details = (MOVEMENT[movement], FACING[facing])
+            else:
+                details = (DIRECTIONS[direction],)
             if self.only_unknown.get() and (not keep or label != "unknown"):
                 continue
             visible.append(i)
-            heading = (MOVEMENT[_screen_details(event, label)[0]] if self.screen_mode else DIRECTIONS[direction])
-            self.table.insert("", "end", iid=str(i), values=(event[3], event[2] or "—", heading,
+            self.table.insert("", "end", iid=str(i), values=(event[3], event[2] or "—", *details,
                                                              self.labels[label], status))
         breakdown = "    ".join(f"{name} {counts[key]}" for key, name in self.labels.items())
+        if self.screen_mode:
+            breakdown += f"    其中背面 {rear_count}"
         unit = "人" if self.screen_mode else "人次"
         self.status.set(f"本段计入 {sum(counts.values())} {unit}    ·    {breakdown}    ·    "
                         f"共 {self.row.get('decoded_frames', 0)} 帧    ·    筛选不影响导出范围")
@@ -462,6 +473,16 @@ class _Review:
     def _record(self, index, operation, old):
         self.history.append((self.clip, index, operation, old))
 
+    def _edit(self, i, direction, label, keep):
+        old = self.row["edits"].get(i)
+        self._record(i, "edit", old)
+        # Appearance and inclusion changes must not reset a saved pose. Older
+        # reviews used the label "back" itself as the orientation override.
+        pose = old[3:] if old else ()
+        if old and old[1] == "back" and not pose:
+            pose = ("back",)
+        self.row["edits"][i] = (direction, label, keep, *pose)
+
     def _selected_frame(self):
         if self.selected is None:
             self.notice.set("请先选中一条记录，漏计的行人可按帧补录。")
@@ -482,11 +503,15 @@ class _Review:
         i = self.selected
         n = i - len(self.row["events"])
         if n < 0:
-            self._record(i, "edit", self.row["edits"].get(i))
-            self.row["edits"][i] = (direction, label, True)
+            self._edit(i, direction, label, True)
         else:
-            self._record(i, "replace", self.row["additions"][n])
-            self.row["additions"][n] = _manual(self.row, frame, direction, label)
+            old = self.row["additions"][n]
+            self._record(i, "replace", old)
+            replacement = _manual(self.row, frame, direction, label)
+            if self.screen_mode and (len(old) > 10 or old[8] == "back"):
+                movement, facing, _ = _screen_details(old, label)
+                replacement = (*replacement, facing, label, movement, *old[13:])
+            self.row["additions"][n] = replacement
         self.refresh(i, f"第 {frame} 帧已保存为“{self.labels[label]}”。")
 
     def remove(self):
@@ -499,8 +524,7 @@ class _Review:
         if n >= 0:
             self._record(i, "remove", self.row["additions"].pop(n))
         else:
-            self._record(i, "edit", self.row["edits"].get(i))
-            self.row["edits"][i] = (direction, label, not keep)
+            self._edit(i, direction, label, not keep)
         self.refresh(i, f"第 {frame} 帧的记录已{'剔除' if keep else '恢复计入'}。")
 
     def undo(self):

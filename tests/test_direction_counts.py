@@ -87,7 +87,7 @@ class DirectionCounts(unittest.TestCase):
         result = run_batch(["virtual.mp4"], **opts)[0]
         self.assertEqual(result["error"], "")
         self.assertEqual(result["screen_direction"], "down")
-        self.assertEqual([result[k] for k in ("total_people","male","female","back","unknown")], [4,2,0,1,1])
+        self.assertEqual([result[k] for k in ("total_people","male","female","back","unknown")], [4,2,1,1,1])
         self.assertEqual([event[10:] for event in result["events"]],
                          [("front", "male", "forward"), ("back", "female", "reverse"),
                           ("side", "male", "unknown"), ("unknown", "unknown", "unknown")])
@@ -140,7 +140,7 @@ class DirectionCounts(unittest.TestCase):
         self.assertEqual(activity[-1]["breakdown"]["back"]["female"], 1)
         self.assertEqual(row["motion"]["reverse"]["female"], 1)
         self.assertEqual(row["events"][0][3], 3)
-        self.assertEqual([row[k] for k in ("male","female","back","unknown")], [0,0,1,0])
+        self.assertEqual([row[k] for k in ("male","female","back","unknown")], [0,1,1,0])
         self.assertTrue(all(total(item["motion"]) == total(item["breakdown"]) == item["total_people"]
                             for item in activity))
 

@@ -24,6 +24,7 @@ def fit(run):
     with np.load(run / "split.npz") as data:
         y, train, val = data["y"], data["train"], data["val"]
         quality = data["quality"][val]
+        deployed = data.get("deployed", np.array([]))
     with np.load(run / "initial.npz") as initial:
         w0, b0 = (torch.tensor(initial[k], device=device) for k in ("male_weight", "male_bias"))
     shape = (256, 10, 5) if w0.shape[1] == 256 else (w0.shape[1], 1, 1)
@@ -49,6 +50,10 @@ def fit(run):
         return float(mean.item()), float(((logits > 0) == target.bool()).float().mean().item()), float(logits[0]), stats
 
     baseline = best = check()
+    if deployed.size:
+        if deployed.shape != y.shape:
+            raise ValueError("内置模型对照样本数不一致。")
+        baseline = (*baseline[:3], evaluate(y[val], deployed[val]))
     best_epoch = 0
     accepted = False
     for epoch in range(opts["epochs"] + 1):

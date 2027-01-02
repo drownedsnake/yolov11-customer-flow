@@ -51,6 +51,29 @@ def scale_regions(roi, exclude_roi, reference_size, width, height):
     return tuple(tuple((x*sx, y*sy) for x, y in path) for path in (area, excluded))
 
 
+def visibility(box, bounds, others):
+    """Bound confidence even when every sample is cut off or overlapping."""
+    x, y, r, b = box
+    height, width = bounds
+    w, h = r-x, b-y
+    if w <= 0 or h <= 0:
+        return 1., 0.
+    occlusion = upper = 0.
+    for left, top, right, bottom in others:
+        span = max(0., min(r, right) - max(x, left))
+        if not span:
+            continue
+        occlusion += span * max(0., min(b, bottom)-max(y, top))
+        upper += span * max(0., min(y + .25*h, bottom)-max(y, top))
+    # Combined box area is a conservative bound, not a depth estimate.
+    overlap = min(1., occlusion/(w*h))
+    head = min(1., upper/(w*h*.25))
+    if y <= 1 or head > .55 or overlap > .55:
+        return overlap, 0.
+    edge = .56 if b >= height-1 else .75 if x <= 1 or r >= width-1 else 1.
+    return overlap, edge * (1 - max(overlap, head))**1.5
+
+
 def _crop(frame, track, tracks):
     height, width = frame.shape[:2]
     key, x, y, r, b = track
@@ -59,8 +82,8 @@ def _crop(frame, track, tracks):
     w, h = r - x, b - y
     if w < 16 or h < 36 or not .9 <= h / w <= 6:
         return None
-    overlap = max((max(0, min(r, right) - max(x, left)) * max(0, min(b, bottom) - max(y, top))
-                   for other, left, top, right, bottom in tracks if key != other), default=0) / (w*h)
+    overlap, completeness = visibility((x,y,r,b), (height,width),
+                                      (row[1:5] for row in tracks if row[0] != key))
     if overlap > .55:
         return None
     crop = frame[y:b, x:r]
@@ -72,7 +95,9 @@ def _crop(frame, track, tracks):
     detail = cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_32F).var() ** .5
     clipped = x <= 1 or r >= width-1 or y <= 1 or b >= height-1
     quality = min(1., math.sqrt(w*h)/115) * (1-overlap)**2 * (.5 + .5*min(1., detail/24))
-    return crop, quality * (.55 if clipped else 1.)
+    # Weight alone cancels out when all frames are truncated. Also reduce
+    # absolute confidence, and exclude head-cut samples from appearance voting.
+    return crop, quality * (.55 if clipped else 1.), completeness
 
 
 def _vote_gender(primary, female, threshold):
@@ -143,6 +168,8 @@ class _Track:
     # the supplementary whole-track estimate for a predominantly rear view.
     non_rear: _Gender = field(default_factory=_Gender)
     all_views: _Gender = field(default_factory=_Gender)
+    evidence: object = None
+    rear_views: _Gender = field(default_factory=_Gender)
     pose: str = "unknown"
     gender: str = "unknown"
     motion: str = "unknown"
@@ -164,14 +191,17 @@ class _Track:
         if label not in self.best or self.best[label][0] < quality:
             self.best[label] = (quality, point)
 
-    def add(self, front, side, back, gender, weight, point):
+    def add(self, front, side, back, gender, weight, point, usable=True):
         face = max(front, side)
         if not all(0 <= v <= 1 for v in (front, side, back)):
             return
         if max(face, back) < .5 or abs(back - face) < .1:
             return
-        self.all_views.add(gender, weight)
+        if usable:
+            self.all_views.add(gender, weight)
         if back > face:
+            if usable:
+                self.rear_views.add(gender, weight)
             self.rear += 1
             self.rear_weight += weight
             self.rear_score += weight * back
@@ -179,7 +209,8 @@ class _Track:
         else:
             self.facing += 1
             self.face_weight += weight
-            self.non_rear.add(gender, weight)
+            if usable:
+                self.non_rear.add(gender, weight)
             if abs(front - side) >= .1 and face >= .60:
                 if front > side:
                     self.front += 1
@@ -198,10 +229,10 @@ class _Track:
         self.score = 0.
         if self.rear >= minimum and self.rear > self.facing and self.rear_weight > self.face_weight:
             confidence = self.rear_score / self.rear_weight
+            self.gender = self.all_views.estimate(minimum, threshold)[0]
             if confidence >= .60:
                 self.pose = self.label = "back"
                 self.score = confidence
-                self.gender = self.all_views.estimate(minimum, threshold)[0]
         elif self.facing > self.rear and self.face_weight > self.rear_weight:
             if self.front >= minimum and self.front*2 > self.facing and self.front_weight*2 > self.face_weight:
                 self.pose = "front"
@@ -213,6 +244,14 @@ class _Track:
             # A person who turns around may have a consistent attribute but no
             # dominant pose. Do not assign front/back from travel direction.
             self.gender = self.all_views.estimate(minimum, threshold)[0]
+
+        if self.rear >= minimum and self.facing >= minimum:
+            front_view = self.non_rear.estimate(minimum, threshold)[0]
+            rear_view = self.rear_views.estimate(minimum, threshold)[0]
+            if {front_view, rear_view} == {"male", "female"}:
+                self.gender = "unknown"
+                if self.label != "back":
+                    self.label, self.score = "unknown", 0.
 
 
 class ScreenCounter:
@@ -235,7 +274,8 @@ class ScreenCounter:
         self.events = []
 
     def _record(self, track, delta):
-        self.counts[track.label] += delta
+        self.counts[track.gender] += delta
+        self.counts["back"] += delta * int(track.pose == "back")
         self.breakdown[track.pose][track.gender] += delta
         self.motion[track.motion][track.gender] += delta
 
@@ -247,24 +287,58 @@ class ScreenCounter:
                 views = self.orientation.predict_with_gender(crops)
             else:
                 views = [(*view, .5) for view in self.orientation.predict(crops)]
+            if getattr(self.classifier, "use_cues", False) is True:
+                self._video_evidence(batch, views)
+                continue
             # Keep non-rear predictions first. PP-Human can still supply the
             # secondary estimate when a crop has no usable primary estimate.
             facing = [i for i, (f, s, b, _) in enumerate(views) if max(f, s) >= .5 and max(f, s) >= b + .1]
             rear = [i for i, (f, s, b, _) in enumerate(views) if b >= .5 and b >= max(f, s) + .1]
-            valid = facing + rear
+            valid = [i for i in facing + rear if batch[i][4] > 0.]
             predictions = {}
             if self.classifier is not None and valid:
                 predictions = dict(zip(valid, self.classifier.predict([crops[i] for i in valid])))
-            for i, ((track, _, quality, point), (f, s, b, female)) in enumerate(zip(batch, views, strict=True)):
+            for i, ((track, _, quality, point, completeness), (f, s, b, female)) in enumerate(zip(batch, views, strict=True)):
                 gender = None
-                if self.classifier is not None:
+                if self.classifier is not None and completeness:
                     # The balanced head shares PP-Human features with the pose net.
                     # Do not let a second vote from its parent undo a local correction.
-                    if getattr(self.classifier, "pp", False) is True:
+                    if (getattr(self.classifier, "pp", False) is True or
+                            getattr(self.classifier, "personal", False) is True):
                         female = .5
                     gender = _vote_gender(predictions.get(i, ("unknown", 0.)), female, self.threshold)
-                track.add(f, s, b, gender, quality, point)
+                if gender is not None:
+                    gender = .5 + (gender - .5)*completeness
+                track.add(f, s, b, gender, quality, point, completeness > 0)
                 track.estimate(min(2, self.confirm), self.threshold)
+
+    def _video_evidence(self, batch, views):
+        from appearance_cues import VideoEvidence, video_readings
+        # Reject low-quality repeats before running the larger heads.
+        candidates = []
+        for i, (track, crop, quality, _, completeness) in enumerate(batch):
+            if track.evidence is None:
+                track.evidence = VideoEvidence()
+            if track.evidence.accepts(quality*completeness, crop.shape[1]):
+                candidates.append(i)
+        readings = {}
+        if candidates:
+            scores = video_readings(self.classifier, [batch[i][1] for i in candidates])
+            readings = dict(zip(candidates, scores, strict=True))
+        minimum = min(2, self.confirm)
+        for i, (item, (front, side, back, _)) in enumerate(zip(batch, views, strict=True)):
+            track, crop, quality, point, completeness = item
+            # Body orientation and the appearance estimate have independent
+            # support. An uncertain pose cannot turn into a male vote.
+            track.add(front, side, back, None, quality, point, False)
+            track.estimate(minimum, self.threshold)
+            if i in readings:
+                track.evidence.add(quality*completeness, crop.shape[1], completeness, readings[i], point)
+            track.gender, confidence, sample = track.evidence.estimate(minimum, self.threshold)
+            if track.label != "back":
+                track.label, track.score = track.gender, confidence
+                if sample is not None:
+                    track.best[track.gender] = (confidence, sample)
 
     def _retire(self, key):
         track = self.tracks.pop(key)
@@ -302,9 +376,9 @@ class ScreenCounter:
             if track.hits <= 3 or track.hits == self.confirm or track.hits % self.interval == 0:
                 sample = _crop(frame, item, tracks)
                 if sample is not None:
-                    crop, quality = sample
+                    crop, quality, completeness = sample
                     track.remember("unknown", quality, point)
-                    track.pending.append((crop, quality, point))
+                    track.pending.append((crop, quality, point, completeness))
                     if len(track.pending) > 2:
                         track.pending.sort(key=lambda entry: entry[1], reverse=True)
                         del track.pending[2:]
@@ -326,13 +400,17 @@ class ScreenCounter:
         for key, *_ in observations:
             track = self.tracks[key]
             if track.hits >= self.confirm:
-                values[track.label] += 1
+                values[track.gender] += 1
+                values["back"] += int(track.pose == "back")
         return values
 
     def captions(self, observations):
-        names = {"male": "M", "female": "F", "back": "Back", "unknown": "?"}
-        return {key: names[self.tracks[key].label] if self.tracks[key].hits >= self.confirm else "..."
-                for key, *_ in observations}
+        names = {"male": "M", "female": "F", "unknown": "?"}
+        def caption(track):
+            if track.hits < self.confirm:
+                return "..."
+            return names[track.gender] + (" Back" if track.pose == "back" else "")
+        return {key: caption(self.tracks[key]) for key, *_ in observations}
 
     def finish(self, single_frame=False):
         if single_frame and self.confirm > 1:

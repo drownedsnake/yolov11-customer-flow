@@ -31,3 +31,12 @@ and 95 / 94 for the balanced head. Compared with the unmodified PP-Human
 head, four more female examples remained unclassified. This preset trades
 off class recalls. The software's automatic promotion rule for subsequent
 local training is separate and compares with the selected active model.
+
+Flow26 2.4.1 additional calibration
+windows/fit_cues.py fits two auxiliary linear predictors using a disjoint
+selection of 14,718 more adult training crops (7,934 male labels and 6,784
+female labels). It uses the same pinned mirror and the same view restrictions.
+One predictor uses upper-body PP-Human features. The other estimates weak
+corrections from outline widths after accounting for full-body predictions.
+Neither model is trained on a target visitor ratio. The validation and test
+sets used for this comparison exclude the prior 1,200-image subset.

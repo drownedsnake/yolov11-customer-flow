@@ -87,7 +87,7 @@ class DirectionReportTests(unittest.TestCase):
         book = self.write(row, empty, failed)
         before, after, total = records(book, "汇总")
         self.assertEqual((total["总人数"], total["男性人数"], total["女性人数"],
-                          total["背面人数"], total["未判定人数"]), (6, 1, 1, 2, 2))
+                          total["背面人数"], total["未判定人数"]), (6, 2, 3, 2, 1))
         self.assertEqual(movement(before), (0, 1, 0, 1, 0, 0, 0, 0, 0))
         self.assertEqual(movement(after), (1, 0, 0, 0, 1, 1, 0, 1, 0))
         self.assertEqual(movement(total), (1, 1, 0, 1, 1, 1, 0, 1, 0))
@@ -120,10 +120,10 @@ class DirectionReportTests(unittest.TestCase):
         book = self.write(row)
         video, = records(book, "视频明细")
         self.assertEqual(movement(video), (0, 1, 0, 2, 0, 0, 1, 1, 2))
-        self.assertEqual(facing(records(book, "朝向统计")[-1]), (0, 0, 0, 1, 1, 0, 1, 0, 2, 1, 1, 0))
+        self.assertEqual(facing(records(book, "朝向统计")[-1]), (0, 0, 0, 1, 1, 0, 1, 1, 2, 1, 0, 0))
         details = records(book, "出现明细")
         self.assertEqual((details[0]["细分外观估计"], details[0]["身体朝向"], details[0]["行进方向"]),
-                         ("女", "朝向未定", "正向"))
+                         ("女", "背面", "正向"))
         self.assertEqual(details[2]["身体朝向"], "背面")
         self.assertEqual(details[3]["计入"], "否")
         self.assertEqual(details[-1]["行进方向"], "方向未定")

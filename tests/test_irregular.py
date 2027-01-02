@@ -83,7 +83,7 @@ class ViewTests(unittest.TestCase):
         self.model.predict.assert_not_called()
         self.assertNotIn(2, self.views.views)
         self.assertEqual(len(self.views.views[1]), 5)
-        self.assertTrue(all(crop.shape[0] <= 288 for _, _, crop in self.views.views[1]))
+        self.assertTrue(all(crop.shape[0] <= 288 for _, _, crop, _ in self.views.views[1]))
         self.model.predict.return_value = [("female", .92)]*4 + [("male", .6)]
         self.assertEqual(self.views.classify(1, 20), ("female", .816))
         self.model.predict.return_value = [("female", .92)]*3 + [("male", .9)]*2

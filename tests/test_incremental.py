@@ -71,7 +71,8 @@ class IncrementalTests(unittest.TestCase):
     def test_suggestions_batched_and_low_confidence_unknown(self):
         model = Mock()
         model.predict.side_effect = lambda batch: [("male", .4)] + [("female", .9)] * (len(batch)-1)
-        tags = attribute_suggestions(np.zeros((100, 60, 3), np.uint8), [[0, 0, 60, 100]]*34, model)
+        boxes = [[i*60+5, 5, i*60+55, 95] for i in range(34)]
+        tags = attribute_suggestions(np.zeros((100, 60*34, 3), np.uint8), boxes, model)
         self.assertEqual(model.predict.call_count, 2)
         self.assertEqual(tags.count("female"), 32)
         self.assertEqual(tags.count("unknown"), 2)

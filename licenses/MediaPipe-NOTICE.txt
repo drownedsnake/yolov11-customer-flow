@@ -1,0 +1,15 @@
+MediaPipe Selfie Multiclass 256x256
+Copyright Google LLC. Apache License 2.0.
+License text in Intel-OMZ-Apache-2.0.txt in this directory.
+Original model card
+https://storage.googleapis.com/mediapipe-assets/Model%20Card%20Multiclass%20Segmentation.pdf
+Original LiteRT model
+https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite
+Converted to ONNX by senty-au. The packaged parts.onnx retains the conversion unchanged.
+https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/tree/6db8421a7150ac20558f2c24675078eb3a1a04d0
+SHA256 35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0
+
+Flow26 crops the upper region and measures visible hair extent in confident masks.
+The model was developed for selfie segmentation. In low-resolution surveillance
+crops its masks may be missing or unreliable. Hair length is not a class label.
+The original authors do not endorse this use.

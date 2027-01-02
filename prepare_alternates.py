@@ -143,8 +143,18 @@ def export_balanced():
     _export(BALANCED, dict(male_weight=w.reshape(1, 1280, 1, 1), male_bias=bias))
 
 
+def export_parts():
+    from appearance_cues import PARTS, PARTS_SHA, PARTS_URL
+    with urlopen(PARTS_URL, timeout=180) as stream:
+        data = stream.read(17_000_000)
+    if hashlib.sha256(data).hexdigest() != PARTS_SHA:
+        raise ValueError("Invalid MediaPipe model")
+    PARTS.write_bytes(data)
+
+
 if __name__ == "__main__":
     HERE.mkdir(exist_ok=True)
     convert(source("xml"), source("bin"), HERE / "person-attributes-0238.onnx")
     export_yolo()
     export_balanced()
+    export_parts()

@@ -104,37 +104,48 @@ def _stamp(event, start):
     return None
 
 
+def _appearance(event):
+    """An old primary back/unknown label can have a usable whole-track estimate."""
+    if len(event) > 11 and event[11] in LABELS:
+        return event[11]
+    raw = _label(event)
+    return raw if raw in LABELS else "unknown"
+
+
+def _facing(event):
+    if len(event) > 10 and event[10] in FACING:
+        return event[10]
+    return "back" if _label(event) == "back" else "unknown"
+
+
 def _events(result):
-    """An edit is (new direction, new label, keep); raw model events stay unchanged."""
+    """Resolve (direction, appearance, keep[, facing]) without mutating original events."""
     edits = result.get("edits", {})
     screen = result.get("count_mode") == "screen"
     directions = ("screen",) if screen else DIRECTIONS
     labels = SCREEN_LABELS if screen else LABELS
     for i, event in enumerate(result.get("events", [])):
-        direction, label, keep = edits.get(i, (event[1], _label(event), True))
+        direction, label, keep, *pose = edits.get(i, (event[1], _appearance(event) if screen else _label(event), True))
         if event[1] not in directions or direction not in directions or label not in labels:
             raise ValueError("统计方式或分类无效。")
+        if label == "back":  # legacy review action, only specifies orientation
+            label = _appearance(event)
+            pose = pose or ["back"]
+        if pose:
+            if not screen or len(pose) != 1 or pose[0] not in FACING:
+                raise ValueError("复核朝向无效。")
+            event = (*event[:10], *(None for _ in range(10 - len(event))), pose[0], *event[11:])
         yield event, direction, label, keep, ("剔除" if not keep else "已复核" if i in edits else "自动")
     for event in result.get("additions", []):
         if event[1] not in directions or event[8] not in labels:
             raise ValueError("补录记录的统计方式或分类无效。")
-        yield event, event[1], _label(event), True, "补录"
+        yield event, event[1], _appearance(event) if screen else _label(event), True, "补录"
 
 
 def _screen_details(event, label):
-    """Movement, body orientation and gender estimate are independent of the primary back bucket."""
+    """The label yielded by _events is authoritative, including an explicit abstention."""
     movement = event[12] if len(event) > 12 and event[12] in MOVEMENT else "unknown"
-    facing = event[10] if len(event) > 10 and event[10] in FACING else "unknown"
-    raw = _label(event)
-    gender = event[11] if len(event) > 11 and event[11] in LABELS else raw
-    if label == "back":
-        facing = "back"
-    elif label != raw:
-        # Correcting a back view doesn't establish which way the person faced.
-        if raw == "back" or facing == "back":
-            facing = "unknown"
-        gender = label
-    return movement, facing, gender if gender in LABELS else "unknown"
+    return movement, _facing(event), label
 
 
 def _split_video(result, back_direction, stop):
@@ -174,6 +185,7 @@ def _split_video(result, back_direction, stop):
         setattr(row, label, getattr(row, label) + 1)
         if screen:
             movement, facing, gender = _screen_details(event, label)
+            row.back += int(facing == "back")
             row.breakdown[MOVEMENT_COLUMNS[movement, gender]] += 1
             row.breakdown[FACING_COLUMNS[facing, gender]] += 1
         else:
@@ -302,7 +314,7 @@ def _sheet(book, name, title, headers, widths=(), hidden=()):
 def _summary(book, groups, place, date_label, adjust, by_video, stop, screen):
     legacy = by_video is None
     extra = ADJUSTED + ROLLUP if adjust else []
-    title = " ".join(x for x in (place, date_label, "画面出现人数汇总" if screen else "出入流量数据汇总") if x)
+    title = " ".join(x for x in (place, date_label, "画面出现人数汇总 · 男、女和未判定均含背面" if screen else "出入流量数据汇总") if x)
     hidden = ("正向", "反向") if screen else ()
     all_rows = [row for _, rows in groups for row in rows]
     directions = MOVEMENT_HEADERS if screen else CROSSING_HEADERS
@@ -320,7 +332,7 @@ def _summary(book, groups, place, date_label, adjust, by_video, stop, screen):
         columns = DETAIL + ["未判定人数", "正向", "反向", "时长（秒）", "来源"]
         # Keep orientation data available to the old-table importer without widening the visible sheet.
         columns += (ADJUSTED if adjust else []) + directions + facing
-        kind = "画面出现人数明细" if screen else "人流数据明细"
+        kind = "画面出现人数明细 · 背面人数已计入各类" if screen else "人流数据明细"
         ws = _sheet(book, detail_name, f"{place} {name} {kind}", columns,
                     [27, 13, 13, 13, 13, 14, 11, 11, 16, 42], (*hidden, *facing))
         stats = _rollup(rows, adjust)
@@ -372,7 +384,8 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
         keys = ["model", "attribute_model", "line", "roi", "anchor", "margin", "confidence", "skip_frames", "device"]
     directions = MOVEMENT_HEADERS if screen else CROSSING_HEADERS
     headers += directions
-    ws = _sheet(book, "视频明细", "视频处理清单 · 失败文件不计入汇总", headers, widths)
+    title = "视频处理清单 · 失败文件不计入汇总" + (" · 背面人数已计入各类" if screen else "")
+    ws = _sheet(book, "视频明细", title, headers, widths)
     for result, rows in zip(results, by_video):
         _check(stop)
         if not rows:
@@ -385,8 +398,11 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
                      *stats[1:5], *split, *(result.get(k) for k in keys), len(result.get("events", [])),
                      *_breakdown(rows, directions)])
     ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}{len(results)+2}"
-    extended = screen and any(r.get("screen_direction") or any(len(e) > 10 for e in r.get("events", []))
-                              for r in results if not r.get("error"))
+    extended = screen and any(
+        r.get("screen_direction") or any(len(e) > 10 for e in r.get("events", []))
+        or any(len(e) > 10 for e in r.get("additions", []))
+        or any(len(edit) > 3 for edit in r.get("edits", {}).values())
+        for r in results if not r.get("error"))
     if screen:
         prefix, title = "出现明细", "画面出现记录 · 同一视频内每条稳定行人轨迹计一次"
         labels = SCREEN_LABELS
@@ -416,9 +432,9 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
             raw = status != "补录"
             details = []
             if screen:
-                kind, back, original = "画面出现", int(label == "back"), []
+                movement, facing, gender = _screen_details(event, label)
+                kind, back, original = "画面出现", int(facing == "back"), []
                 if extended:
-                    movement, facing, gender = _screen_details(event, label)
                     details = [MOVEMENT[movement], FACING[facing], LABELS[gender]]
             else:
                 kind = DIRECTIONS[direction]
@@ -444,11 +460,11 @@ def _notes(book, errors, adjust, back_direction, legacy, screen):
     _append(ws, ["时间", "汇总的时间列为分钟。流量按总人次除以有效时长计算，合计采用总时长加权。"])
     if legacy:
         _append(ws, ["旧表时长", "优先使用时长（秒）列。缺失时按相邻时间的正间隔中位数估算末行，单行默认 5 分钟。"])
-        _append(ws, ["旧表口径", "沿用原表背面人数。未判定人数优先读原列，缺失时取总人数减女性与男性，最小为零。"])
+        _append(ws, ["旧表口径", "保留原表背面人数。画面旧表按完整的方向或朝向细分汇总男、女和未判定。若背面单列且没有可靠细分，背面人数并入未判定。"])
         _append(ws, ["方向与朝向", "沿用原表细分列。缺少细分数据或同时包含过线和画面统计时，相关合计留空。"])
     elif screen:
-        _append(ws, ["总人数", "画面出现即统计，单段录像中每条稳定轨迹计一次，无需跨线。总人数等于男、女、背面和未判定之和。"])
-        _append(ws, ["背面人数", "按图像中的人体朝向估计。计入背面后，不再计入男、女或未判定。"])
+        _append(ws, ["总人数", "单段录像中每条稳定轨迹计一次，无需跨线。总人数等于男、女和未判定之和。"])
+        _append(ws, ["背面人数", "背面是身体朝向，已包含在男、女或未判定中。外观证据不足的背面轨迹归入未判定。"])
         _append(ws, ["行进方向", "正向定义指画面中的移动方向，反向与其相反。按轨迹净位移判断，无需过线。无法判断或人工补录计入方向未定。"])
         _append(ws, ["身体朝向", "朝向统计按身体相对镜头的朝向分正面、侧面、背面、朝向未定。按日与按视频是同一批记录的两种分组。"])
         _append(ws, ["细分外观估计", "行进方向和身体朝向分别细分为男、女、未判定，包含背面的外观估计。每套细分之和都等于总人数，不能再加背面人数。"])
@@ -456,7 +472,8 @@ def _notes(book, errors, adjust, back_direction, legacy, screen):
         _append(ws, ["轨迹", "各段单独跟踪。离开后重新进入、遮挡导致换号、相邻录像重复出现，均有可能重复计数。"])
         _append(ws, ["范围", "默认统计整幅画面。设置有效区域后只统计区域内行人，排除区域内的目标不计入。"])
         _append(ws, ["时间段", "按录像实际片长累计。按代表帧时间归入当天，未设置起始时间时只保留片内秒数。"])
-        _append(ws, ["复核", "出现明细保留原始分类和模型分数。剔除项不参与汇总，人工补录单独标记。"])
+        _append(ws, ["复核", "修正外观分类时保留身体朝向。出现明细保留原始分类和模型分数。剔除项不参与汇总，人工补录单独标记。"])
+        _append(ws, ["模型分数", "该分数对应原始分类。原始分类为背面时，分数表示背面朝向的置信度。"])
     else:
         _append(ws, ["总人数", "统计过线人次，不跨视频识别个人。正向与反向合计等于总人数。"])
         _append(ws, ["方向细分", "正向、反向分别统计男、女、未判定，按复核后的有效过线记录计算，含补录。"])
@@ -598,6 +615,21 @@ def _number(value, fallback=0):
     return max(0, int(n)) if math.isfinite(n) else fallback
 
 
+def _legacy_appearance(total, back, female, male, unknown, breakdown):
+    """Old screen workbooks used disjoint back counts but inclusive movement/pose cells."""
+    for columns in (MOVEMENT_COLUMNS, FACING_COLUMNS):
+        if not all(name in breakdown for name in columns.values()):
+            continue
+        counts = dict.fromkeys(LABELS, 0)
+        for (_, attr), name in columns.items():
+            counts[attr] += breakdown[name]
+        if sum(counts.values()) == total:
+            return counts["female"], counts["male"], counts["unknown"]
+    if back and female + male + unknown + back == total:
+        unknown += back
+    return female, male, unknown
+
+
 def _legacy_rows(table, source):
     if not table:
         return []
@@ -641,8 +673,10 @@ def _legacy_rows(table, source):
             raise ValueError("明细中存在无效片长。")
         breakdown = {name: n for name in [*MOVEMENT_COLUMNS.values(), *FACING_HEADERS]
                      if (n := _number(field(name), None)) is not None}
-        parsed.append(_Row(source, stamp, duration, total, _number(field("背面人数"), None), female, male,
-                            _number(field("未判定人数"), max(0, total - female - male)),
+        back = _number(field("背面人数"), None)
+        unknown = _number(field("未判定人数"), max(0, total - female - male))
+        female, male, unknown = _legacy_appearance(total, back, female, male, unknown, breakdown)
+        parsed.append(_Row(source, stamp, duration, total, back, female, male, unknown,
                             _number(field("正向"), None), _number(field("反向"), None),
                             breakdown, field("正向定义")))
     parsed.sort(key=lambda r: r.start or datetime.min)

@@ -70,6 +70,8 @@ class Appearance:
         opt.intra_op_num_threads = 1
         opt.inter_op_num_threads = 1
         self.path = path
+        self.use_cues = Path(path).resolve() == BALANCED.resolve()
+        self.personal = Path(path).resolve() not in (BASE.resolve(), EXTRA.resolve(), BALANCED.resolve())
         self.session = ort.InferenceSession(str(path), sess_options=opt, providers=["CPUExecutionProvider"])
         meta = self.session.get_modelmeta().custom_metadata_map
         self.pp = meta.get("backbone") == "pphuman-1280"
@@ -91,7 +93,11 @@ class Appearance:
         valid = [i for i, q in enumerate(quality) if q]
         for j in range(0, len(valid), 24):
             ids = valid[j:j+24]
-            scores = self.run([crops[i] for i in ids]).ravel()
+            batch = [crops[i] for i in ids]
+            scores = self.run(batch).ravel()
+            if getattr(self, "use_cues", False):
+                from appearance_cues import refine
+                scores = refine(self, batch, scores)
             for i, p in zip(ids, scores):
                 if np.isfinite(p) and 0 <= p <= 1 and p != .5:
                     # Attenuate small, far-away crops instead of forcing a binary label.
@@ -100,7 +106,7 @@ class Appearance:
         return result
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def _classifier(path, stamp):
     return Appearance(path)
 
@@ -200,7 +206,8 @@ def import_photos(project, folder, label, stop=None, progress=None):
     if dest.resolve() != dest:
         raise ValueError("目标目录不能是链接。")
     dest.mkdir(parents=True, exist_ok=True)
-    n = dup = invalid = 0
+    n = dup = invalid = conflicts = 0
+    other = "male" if label == "female" else "female"
     if isinstance(folder, (tuple, list)):
         files = map(Path, folder)
     else:
@@ -220,7 +227,13 @@ def import_photos(project, folder, label, stop=None, progress=None):
             invalid += 1
             continue
         name = hashlib.sha256(data).hexdigest() + ".jpg"
-        if any((root / k / name).exists() for k in TAGS):
+        if (root / other / name).exists():
+            conflicts += 1
+            if conflicts == 1:
+                first = f"{file.name} 已在{NAMES[other]}样本中，文件名 {name}"
+            dup += 1
+            continue
+        if (dest / name).exists():
             dup += 1
             continue
         with tempfile.NamedTemporaryFile(dir=dest, delete=False) as tmp:
@@ -229,6 +242,8 @@ def import_photos(project, folder, label, stop=None, progress=None):
         n += 1
         if progress and n % 100 == 0:
             progress(f"已导入 {n} 张")
+    if conflicts and progress:
+        progress(f"{conflicts} 张图片与已有分类冲突，保留原样本。{first}。如需更正，请移除原分类下的该文件再导入。")
     return n, dup, invalid
 
 
@@ -335,7 +350,7 @@ def _split(labels, groups):
 
 def _features(project, run, stop, report):
     base = get_classifier(active_model() or BASE)
-    quality = []
+    quality, deployed = [], []
     seen, labels, groups, pending = {}, [], [], []
     ignored = 0
     with (run / "features.f32").open("wb") as out:
@@ -344,6 +359,11 @@ def _features(project, run, stop, report):
             if not np.isfinite(feature).all():
                 raise ValueError("行人图片特征包含无效数据。")
             feature.tofile(out)
+            # A local head runs without the bundled second pass. Require it
+            # to beat the classifier the user actually has on this split.
+            if getattr(base, "use_cues", False) is True:
+                for tag, score in base.predict(pending):
+                    deployed.append(score if tag == 'male' else 1-score if tag == 'female' else .5)
             pending.clear()
         for crop, label, group in _crops(project):
             _cancel(stop)
@@ -368,7 +388,8 @@ def _features(project, run, stop, report):
         if pending:
             flush()
     train, val, grouped = _split(labels, groups)
-    np.savez(run / "split.npz", y=np.asarray(labels, np.float32), train=train, val=val, quality=np.array(quality))
+    np.savez(run / "split.npz", y=np.asarray(labels, np.float32), train=train, val=val, quality=np.array(quality),
+             deployed=np.asarray(deployed))
     report(f"男女模型 · 训练 {len(train)}，验证 {len(val)}，去重或尺寸过小跳过 {ignored}")
     if not grouped:
         report("视频来源不足，改按不同裁剪图划分，验证可能偏乐观。")

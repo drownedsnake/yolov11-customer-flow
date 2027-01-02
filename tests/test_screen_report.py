@@ -32,21 +32,21 @@ class ScreenReportTests(unittest.TestCase):
         self.addCleanup(book.close)
         return book
 
-    def test_back_exclusive_and_independent_from_legacy_mapping(self):
+    def test_back_without_attribute_is_unknown_and_independent_from_legacy_mapping(self):
         row = appearance()
         book = self.write([row], back_direction="reverse")
         self.assertIn("出现明细", book.sheetnames)
         self.assertNotIn("过线明细", book.sheetnames)
         summary = list(book["汇总"].values)[-1]
         self.assertEqual(summary[5:9], (4, 1, 1, 1))
-        self.assertEqual(summary[12:15], (1, None, None))
+        self.assertEqual(summary[12:15], (2, None, None))
         self.assertTrue(book["汇总"].column_dimensions["N"].hidden)
         self.assertTrue(book["汇总"].column_dimensions["O"].hidden)
         record = list(book["视频明细"].values)[2]
-        self.assertEqual(record[7:12], (4, 1, 1, 1, 1))
+        self.assertEqual(record[7:12], (4, 1, 1, 1, 2))
         self.assertEqual(record[14:17], ("orientation.onnx", row["roi"], row["exclude_roi"]))
         detail = list(book["出现明细"].values)
-        self.assertEqual([x[9] for x in detail[2:]], ["背面", "男", "女", "未判定"])
+        self.assertEqual([x[9] for x in detail[2:]], ["未判定", "男", "女", "未判定"])
         self.assertEqual([x[11] for x in detail[2:]], [1, 0, 0, 0])
         self.assertEqual(detail[2][2], "画面出现")
 
@@ -72,12 +72,12 @@ class ScreenReportTests(unittest.TestCase):
         row["additions"].append(_manual(row, 32, "screen", "back"))
         book = self.write([row])
         summary = list(book["汇总"].values)[-1]
-        self.assertEqual(summary[5:9], (4, 1, 2, 0))
-        self.assertEqual(summary[12], 1)
+        self.assertEqual(summary[5:9], (4, 2, 2, 0))
+        self.assertEqual(summary[12], 2)
         detail = list(book["出现明细"].values)
-        self.assertEqual(detail[2][9:], ("女", .91, 0, "已复核", "背面"))
+        self.assertEqual(detail[2][9:], ("女", .91, 1, "已复核", "背面"))
         self.assertEqual(detail[3][1], "否")
-        self.assertEqual(detail[-1][9:], ("背面", None, 1, "补录", None))
+        self.assertEqual(detail[-1][9:], ("未判定", None, 1, "补录", None))
         self.assertNotIn("edits", original)
         self.assertEqual(original["events"][0][8], "back")
 

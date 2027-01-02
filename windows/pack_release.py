@@ -11,6 +11,9 @@ if __package__:
 else:
     from flow_icon import verify_icon
 
+VERSION = "2.4.1"
+ARCHIVE = f"Flow26-Windows-x64-v{VERSION}.zip"
+
 
 def digest(p):
     with p.open("rb") as stream:
@@ -24,6 +27,8 @@ RUNTIME_FILES = {"Flow26/models/flow26n-person.onnx",
 RUNTIME_DIRS = ("Flow26/python/", "Flow26/gpu/")
 UPDATE_FILES = {"Flow26/storage.py", "Flow26/Flow26.exe", "Flow26/windows/Flow26.ico", "Flow26/models/orientation.onnx",
                 "Flow26/models/attributes-balanced.onnx", "Flow26/models/person-attributes-0238.onnx",
+                "Flow26/silhouette.py", "Flow26/appearance_cues.py", "Flow26/presets/appearance-cues.json",
+                "Flow26/models/parts.onnx",
                 "Flow26/models/yolo26s.onnx", "Flow26/app_update.py", "Flow26/app_help.py", "Flow26/app_menu.py"}
 
 
@@ -54,7 +59,7 @@ def make_bridge(full, bridge):
 
 def pack():
     archive = Path("Flow26-Windows-x64.zip")
-    archive = archive.rename("Flow26-Windows-x64-v2.4.0.zip")
+    archive = archive.rename(ARCHIVE)
     dest = Path("uploads")
     dest.mkdir()
     bridge = Path("Flow26-bridge.zip")

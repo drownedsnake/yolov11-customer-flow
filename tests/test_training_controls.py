@@ -184,7 +184,7 @@ class TrainingControlsTests(unittest.TestCase):
                 window.balanced.invoke()
                 self.wait_for(lambda: window.job)
                 activate.assert_called_with(attributes.BALANCED)
-                self.assertIn("均衡版", window.active.cget("text"))
+                self.assertIn("轮廓辅助", window.active.cget("text"))
                 self.assertTrue(window.balanced.instate(["disabled"]))
         scan.return_value = inventory(4, 4, 2)
         window.start("scan")

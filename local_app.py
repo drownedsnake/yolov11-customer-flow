@@ -131,6 +131,28 @@ def split_text(counts):
     return f"男 {counts['male']}   女 {counts['female']}   未判 {counts['unknown']}"
 
 
+def screen_counts(record):
+    """Use the same attribute votes as the direction panels, including turns and rear views."""
+    keys = ("male", "female", "unknown")
+    total = record["total_people"]
+    for split in ("motion", "breakdown"):
+        groups = record.get(split, {}).values()
+        counts = {key: sum(group.get(key, 0) for group in groups) for key in keys}
+        if sum(counts.values()) == total:
+            return counts
+    # Old records can lack detailed votes. Never guess an attribute for a back view.
+    male, female = record.get("male", 0), record.get("female", 0)
+    return dict(male=male, female=female, unknown=total-male-female)
+
+
+def preview_text(live):
+    if not live:
+        return "实时预览"
+    total = live["male"] + live["female"] + live["unknown"]
+    return (f"当前画面  {total} 人    男 {live['male']}    女 {live['female']}    "
+            f"未判定 {live['unknown']}    其中背面 {live['back']}")
+
+
 def rescale(points, source, target):
     if not points:
         return []
@@ -339,7 +361,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.logo = apply_icon(root)
-        root.title("Flow26    |    本地客流工作台    2.4.0")
+        root.title("Flow26    |    本地客流工作台    2.4.1")
         width = min(1440, root.winfo_screenwidth()-34)
         root.geometry(f"{width}x{min(880, root.winfo_screenheight()-84)}")
         root.minsize(955, 605)
@@ -413,7 +435,7 @@ class App:
         self.rearm = self.field(self.cross_options, "折返间隔（秒）", "0.8")
         self.screen_options = ttk.Frame(panel)
         self.hint(self.screen_options, "同一条轨迹每段只计一次。按起点到终点的位移判断方向。")
-        self.hint(self.screen_options, "男、女、背面和未判定的合计即累计人数。方向分项已含背面，不能重复相加。")
+        self.hint(self.screen_options, "累计人数 = 男 + 女 + 未判定。背面已计入这三项，不要重复相加。")
         self.hint(panel, "关闭分类或外观置信度不足时会显示未判定。未判定仍计入总数，可在“复核与修正”中筛选。")
         devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in ort.get_available_providers() else [])
         self.device = self.field(models, "计数设备", "CPU", devices)
@@ -539,7 +561,7 @@ class App:
         self.counts, self.tiles = {}, {}
         for label in ("总人数", "总人次", "男", "女", "背面", "未判定"):
             tile = self.tiles[label] = ttk.Frame(strip)
-            caption = "累计人数" if label == "总人数" else label
+            caption = {"总人数": "累计人数", "背面": "其中背面"}.get(label, label)
             ttk.Label(tile, text=caption, foreground=MUTED, font=(FONT, -13)).pack(anchor="w")
             number = self.counts[label] = ttk.Label(tile, font=(FONT, -26, "bold"))
             number.pack(anchor="w")
@@ -682,10 +704,10 @@ class App:
                                style="Queue.Vertical.TScrollbar")
         scroll.pack(side="right", fill="y")
         self.table.configure(yscrollcommand=scroll.set)
-        for col, title, size in zip(self.table["columns"], ("录像文件","状态","人数","男","女","背面","待定"),
-                                     (135, 75, 46, 34, 34, 44, 44)):
+        for col, title, size in zip(self.table["columns"], ("录像文件","状态","人数","男","女","其中背面","未判"),
+                                     (88, 70, 42, 34, 34, 62, 42)):
             self.table.heading(col, text=title)
-            self.table.column(col, width=size, minwidth=105 if col=="clip" else size,
+            self.table.column(col, width=size, minwidth=size,
                               stretch=col=="clip", anchor="w" if col=="clip" else "center")
         self.table.pack(fill="both", expand=True)
         self.empty_queue.place(relx=0.5, rely=0.55, anchor="center")
@@ -712,15 +734,14 @@ class App:
         self.configure_columns(width)
 
     def configure_columns(self, width):
-        cols = ["clip", "state", "all"]
-        if self.screen:
-            if width >= 450:
-                cols.extend(["male", "female", "back", "unknown"])
-            else:
-                cols.append("back")
-        elif width >= 410:
-            cols.extend(["male", "female", "unknown"])
-        self.table.configure(displaycolumns=cols)
+        cols = ["clip", "state", "all", "male", "female", "unknown"]
+        if self.screen and width >= 450:
+            cols.append("back")
+        if tuple(cols) != self.table["displaycolumns"]:
+            # Tk may retain the old stretched filename width when a column reappears.
+            self.table.column("clip", width=self.table.column("clip", "minwidth"))
+            self.table.configure(displaycolumns=cols)
+            self.row_details()
         self.table.heading("all", text="人数" if self.screen else "人次")
 
     @property
@@ -739,7 +760,8 @@ class App:
         self.axis_bar.pack_forget()
         if self.screen:
             self.axis_bar.pack(side="left")
-        self.rule.configure(text="未判定计入总数，可在“复核与修正”中筛选。")
+        self.rule.configure(text="男、女、未判定已含背面。可在“复核与修正”中筛选。"
+                            if self.screen else "未判定计入总数，可在“复核与修正”中筛选。")
         self.example_btn.configure(text="加载右侧橱窗排除示例" if self.screen else "加载商场通道示例")
         for tile in self.tiles.values():
             tile.pack_forget()
@@ -747,7 +769,7 @@ class App:
             panel.pack_forget()
             if key != "unknown" or self.screen:
                 panel.pack(side="left", fill="x", expand=True, padx=(1 if key != "forward" else 0, 0))
-        names = (("总人数", "男", "女", "背面", "未判定") if self.screen else
+        names = (("总人数", "男", "女", "未判定", "背面") if self.screen else
                  ("总人次", "男", "女", "未判定"))
         for key in names:
             self.tiles[key].pack(side="left", expand=True, fill="x")
@@ -828,8 +850,8 @@ class App:
         row = self.table.selection()[0]
         x = self.table.set(row)
         reason = self.progress.get(int(row), {}).get("error")
-        rear = f"背面 {x['back']}    " if self.screen else ""
-        stats = f"男 {x['male']}    女 {x['female']}    {rear}未判定 {x['unknown']}"
+        rear = f"    其中背面 {x['back']}" if self.screen else ""
+        stats = f"男 {x['male']}    女 {x['female']}    未判定 {x['unknown']}{rear}"
         if x["all"] == "—":
             stats = "双击预览"
         data = self.progress.get(int(row), {})
@@ -837,6 +859,8 @@ class App:
         if matrix:
             stats = "\n".join(f"{LABELS[key]} {sum(c.values())}    ·    {split_text(c)}"
                               for key, c in matrix.items())
+            if self.screen and "back" not in self.table["displaycolumns"]:
+                stats = f"其中背面 {x['back']} 人\n" + stats
         else:
             stats += f"    ·    {x['clip']}"
         self.row_info.configure(text=reason or stats)
@@ -1357,7 +1381,7 @@ class App:
     def set_counts(self, forward, reverse, male=0, female=0, unknown=0, back=0, *, reset=True):
         if reset:
             self.directions = empty_motion()
-        values = {"总人数": male+female+unknown+back, "总人次": forward+reverse, "正向": forward,
+        values = {"总人数": male+female+unknown, "总人次": forward+reverse, "正向": forward,
                   "反向": reverse, "男": male, "女": female, "背面": back, "未判定": unknown}
         for label, widget in self.counts.items():
             if label in LABELS.values():
@@ -1515,6 +1539,8 @@ class App:
     def on_progress(self, data):
         i = self.run_indices[data["index"]]
         pic = data.pop("preview", None)
+        if self.screen:
+            data = {**data, **screen_counts(data)}
         update_directions(self.directions, self.progress.get(i, {}), data, self.screen)
         self.progress[i] = data
         self.set_counts(*(sum(v.get(k, 0) for v in self.progress.values()) for k in
@@ -1541,10 +1567,7 @@ class App:
                 self.preview_index = i
             self.last_preview = now
             self.preview = Image.fromarray(cv2.cvtColor(pic, cv2.COLOR_BGR2RGB))
-            live = data.get("visible")
-            heading = ("当前画面  " + str(sum(live.values())) + " 人    "
-                       + f"男 {live['male']}    女 {live['female']}    背面 {live['back']}    未判定 {live['unknown']}"
-                       if live else "实时预览")
+            heading = preview_text(data.get("visible"))
             self.title.configure(text=f"{heading}    ·    {data['video']}    {data['frame']:,} / {data['frames']:,} 帧")
             self.render()
 
@@ -1655,7 +1678,7 @@ if __name__ == "__main__":
             try:
                 attributes._set_active(attributes.BALANCED)
             except Exception as exc:
-                messagebox.showwarning("无法启用均衡版", f"将使用内置 0230。请在男女模型中检查版本。\n{exc}", parent=window)
+                messagebox.showwarning("无法启用轮廓辅助", f"将使用内置 0230。请在男女模型中检查版本。\n{exc}", parent=window)
     App(window)
     from app_update import check_on_start
     check_on_start(window)
