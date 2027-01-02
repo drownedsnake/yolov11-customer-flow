@@ -34,6 +34,11 @@ internal sealed class InstallEngine
     private const string Expected = "__ZIP_SHA256__";
     private const string BridgeHash = "__BRIDGE_SHA256__";
     private readonly string source = AppDomain.CurrentDomain.BaseDirectory;
+    // Bind the char[] overloads available in Windows .NET Framework 4.x.
+    // Some build hosts also expose TrimEnd(char) and Split(char, ...).
+    private static readonly char[] Slash = new char[] { '/' };
+    private static readonly char[] Tab = new char[] { '\t' };
+    private static readonly char[] Separator = new char[] { Path.DirectorySeparatorChar };
     private readonly byte[] buffer = new byte[512 * 1024];
     private readonly Action<int, string> progress;
     private readonly Func<bool> cancelled;
@@ -156,9 +161,9 @@ internal sealed class InstallEngine
         string path = name.Replace('\\', '/');
         if (!path.StartsWith("Flow26/", StringComparison.Ordinal))
             throw new InvalidDataException("压缩包根目录异常。");
-        string relative = path.Substring(7).TrimEnd('/');
+        string relative = path.Substring(7).TrimEnd(Slash);
         if (relative.Length == 0) return null;
-        foreach (string element in relative.Split('/'))
+        foreach (string element in relative.Split(Slash))
         {
             if (element.Length == 0 || element == "." || element == ".." ||
                 element.EndsWith(".") || element.EndsWith(" ") || element.IndexOf(':') >= 0 ||
@@ -188,7 +193,7 @@ internal sealed class InstallEngine
             string line;
             while ((line = reader.ReadLine()) != null)
             {
-                string[] row = line.Split('\t');
+                string[] row = line.Split(Tab);
                 if (row.Length != 3 || row[0].Length != 64) throw new InvalidDataException("运行库清单格式错误。");
                 total = checked(total + Int64.Parse(row[1], System.Globalization.CultureInfo.InvariantCulture));
                 entries.Add(row);
@@ -269,7 +274,7 @@ internal sealed class InstallEngine
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string folder in folders)
         {
-            string old = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
+            string old = Path.GetFullPath(folder).TrimEnd(Separator);
             if (!visited.Add(old) || !File.Exists(Path.Combine(old, "Flow26.exe"))) continue;
             try
             {
