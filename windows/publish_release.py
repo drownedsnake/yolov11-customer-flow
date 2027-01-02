@@ -26,7 +26,7 @@ def main():
     if any(r["tag_name"] == TAG and not r["draft"] for r in api(base)):
         raise RuntimeError("This version is already public")
     ref = ["-f", f"tag_name={TAG}", "-f", f"target_commitish={sha}"]
-    release = api(base, "-X", "POST", *ref, "-f", f"name=Flow26 {VERSION} · 行人外观分类与背面计数修正",
+    release = api(base, "-X", "POST", *ref, "-f", f"name=Flow26 {VERSION} · 视频分类优化与桌面快捷方式修复",
                   "-F", "body=@windows/RELEASE.md", "-F", "draft=true")
     rid = release["id"]
     assert release["draft"]

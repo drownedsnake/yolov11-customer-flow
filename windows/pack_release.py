@@ -11,7 +11,7 @@ if __package__:
 else:
     from flow_icon import verify_icon
 
-VERSION = "2.4.1"
+VERSION = "2.4.2"
 ARCHIVE = f"Flow26-Windows-x64-v{VERSION}.zip"
 
 
@@ -28,7 +28,10 @@ RUNTIME_DIRS = ("Flow26/python/", "Flow26/gpu/")
 UPDATE_FILES = {"Flow26/storage.py", "Flow26/Flow26.exe", "Flow26/windows/Flow26.ico", "Flow26/models/orientation.onnx",
                 "Flow26/models/attributes-balanced.onnx", "Flow26/models/person-attributes-0238.onnx",
                 "Flow26/silhouette.py", "Flow26/appearance_cues.py", "Flow26/presets/appearance-cues.json",
-                "Flow26/models/parts.onnx",
+                "Flow26/models/parts.onnx", "Flow26/models/retail-vision.onnx",
+                "Flow26/models/outline.onnx", "Flow26/presets/three-views.json",
+                "Flow26/retail_head.py", "Flow26/presets/retail-head.json",
+                "Flow26/licenses/Retail-NOTICE.txt", "Flow26/licenses/OpenImages-credits.txt",
                 "Flow26/models/yolo26s.onnx", "Flow26/app_update.py", "Flow26/app_help.py", "Flow26/app_menu.py"}
 
 

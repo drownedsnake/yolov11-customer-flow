@@ -1,0 +1,366 @@
+Flow26 2.4.2 | Open Images photograph credits
+
+Photographs used for training the retail appearance classifier. Each entry
+lists the Open Images ID, supplied title and author, and original Flickr
+page. All 88 records list CC BY 2.0 in Open Images source metadata.
+https://creativecommons.org/licenses/by/2.0/
+https://storage.googleapis.com/openimages/web/factsfigures_v7.html#licenses
+
+Google LLC provides bounding boxes and scene labels under CC BY 4.0.
+https://creativecommons.org/licenses/by/4.0/
+Flow26 cropped 189 labeled boxes, resized and padded the crops and extracted
+normalized image features. No original or cropped images are distributed.
+These credits reproduce the metadata as supplied. Google does not warrant
+the license status of individual images. Check the source before reuse.
+
+01b52c6df2119f77  |  London Heathrow LHR
+Miran  Rijavec
+https://www.flickr.com/photos/miran/1481423761
+
+01f772f75d05477c  |  Geraldine Doogue 007
+Mosman Library
+https://www.flickr.com/photos/mosmanlibrary/15067599899
+
+027609cac4cf342b  |  IMG_7723
+donniesays
+https://www.flickr.com/photos/shshthehutt/15720522386
+
+06663f6880a96f5c  |  A Public Information Officer shares updates with local business owners.
+Chips Fire
+https://www.flickr.com/photos/84437500@N05/7749697780
+
+07b8901bbee71a36  |  Halal
+Peter David
+https://www.flickr.com/photos/petertdavid/16807919465
+
+11427ba8487efaee  |  20110506166
+Play Among Friends Paf
+https://www.flickr.com/photos/playamongfriends/5732851012/
+
+11789876e782aed8  |  Ready For Anything!
+Danie Ware
+https://www.flickr.com/photos/7301001@N07/1286422375
+
+1e6abe483cc6a47d  |  申太可樂狗勇闖手扶梯 ( 也應該是五,六年前的事情了 )
+YO YO LONG 是 隻 小 母 貓
+https://www.flickr.com/photos/yoyolong/3524344251
+
+219d2359715ad820  |  Butcher
+Paul Sableman
+https://www.flickr.com/photos/pasa/14350532631/
+
+22e77e58651810bf  |  Taek your tiem
+moedusa
+https://www.flickr.com/photos/moedusa/3890522480
+
+27656625e7aeaf6c  |  Purses at Prune
+Chimpanz APe
+https://www.flickr.com/photos/chimpanzape/5527865642
+
+28000fa2c6a9eefa  |  Off their feet at the 'Lazy Man'
+Greg Neate
+https://www.flickr.com/photos/neate_photos/4971652331
+
+2a0ca38711f24d08  |  IMG_20140906_095922
+Sridhar Gutam
+https://www.flickr.com/photos/gutam2000/15147880776
+
+2b2eee30f438a6c1  |  Siam Center: Matt
+Matt Crampton
+https://www.flickr.com/photos/mattcrampton/3426013498
+
+2d159a14573cf95b  |  Ishibashi Music Store, Ochanomizu
+Richie Johns
+https://www.flickr.com/photos/bignavijp/3801448810
+
+2d708880697e0d81  |  New York
+Helen Alfvegren
+https://www.flickr.com/photos/rockspindeln/5706922582
+
+2f829a98190b586a  |  Christmas shoping
+Fernando Guillen
+https://www.flickr.com/photos/d2clon/5497230340/
+
+308ee7b998c651ca  |  BATH-153
+Eric Pesik
+https://www.flickr.com/photos/pesik/2906970970
+
+34576922b461b763  |  365/301 Supplements and Weights and Shakes oh my!
+Noodles and Beef
+https://www.flickr.com/photos/ekigyuu/4405060141
+
+34dab012388df011  |  Brixton Market
+NoirKitsuné
+https://www.flickr.com/photos/lilivanili/4117087871
+
+34e55de6295d41f9  |  Wayside Fruit Shop, Tenkasi
+Koshy Koshy
+https://www.flickr.com/photos/kkoshy/2253777467
+
+38dad331dfd5a1f9  |  Colorful shops
+thotfulspot
+https://www.flickr.com/photos/thotfulspot/409068795
+
+38f3fae3209516cf  |  lunch time
+Davidlohr Bueso
+https://www.flickr.com/photos/daverugby83/5691724158
+
+3cac52f098739229  |  P1000574
+James Wragg
+https://www.flickr.com/photos/jameswragg/5254873799
+
+3f44d6feb6db85bc  |  Hong Kong
+Adrien Lebrun
+https://www.flickr.com/photos/adrileb/2952097286
+
+4213259084491c4f  |  3634 Trading Post Itasca State Park MN
+Bill McChesney
+https://www.flickr.com/photos/bsabarnowl/5360032242
+
+4322673c99c6ee35  |  Nordstrom
+Tyler Merbler
+https://www.flickr.com/photos/37527185@N05/9317483413
+
+43c669daaa0399e1  |  Paints of eternal summer
+Tanya.K.
+https://www.flickr.com/photos/26010780@N06/4687019565
+
+44412bd71ad2ee04  |  Police shut down protest area in Mall of America
+Fibonacci Blue
+https://www.flickr.com/photos/fibonacciblue/15879861057
+
+45fbfd58918fb361  |  GUM Department Store, Moscow
+e_chaya
+https://www.flickr.com/photos/e_chaya/7934303048
+
+467a847a4b8cedca  |  Seattle Market
+Maximiliano Monterrubio
+https://www.flickr.com/photos/broken_chord/4537301704
+
+48144f53ed8466df  |  Mmmm chicken
+Kenny Louie
+https://www.flickr.com/photos/kwl/3587913059
+
+4ed2e09b8eed119a  |  Dr. Carol Buying Dental Supplies
+Nan Palmero
+https://www.flickr.com/photos/nanpalmero/13440587845
+
+54bef0186541379c  |  Carol Matthews Book Launch at Waterstones MK 12th September 2007
+Gavin Stewart
+https://www.flickr.com/photos/gavinandrewstewart/1371071910
+
+550c788698dcdf17  |  A day in the life of a shopaholic
+Amélie Verleene
+https://www.flickr.com/photos/128410271@N05/16034904399
+
+5886d6440b9beab9  |  Flujos
+Fernando Ruiz Altamirano
+https://www.flickr.com/photos/ferruiz/3359130264/
+
+5b7dd4a2f5cf061b  |  Pachinko! Shibuya
+Stephen Kelly
+https://www.flickr.com/photos/skellysf/11918671183
+
+6170540c38e71d37  |  2012-06-01_1338551216
+poppet with a camera
+https://www.flickr.com/photos/infobunny/8281168597/
+
+698f7c35c9796c18  |  DSC07085
+陶 澤中
+https://www.flickr.com/photos/96062604@N05/9061579293
+
+6b93d9ebec1d6590  |  Kathmandu-Thamel-Freak-Street
+Cheryl Marland
+https://www.flickr.com/photos/lavenderstreak/3016579062
+
+6c06c1edd579b723  |  DSC01121
+jayceeloop
+https://www.flickr.com/photos/jayceeloop/3230707574
+
+6c36a837bae096ac  |  checking out magazines
+scott feldstein
+https://www.flickr.com/photos/scottfeldstein/137198236
+
+6cabde544705bd8d  |  untitled-0788
+Steve  Wright Jr.
+https://www.flickr.com/photos/wrightwayphotography/6091491817
+
+6ce9abff2ba3648b  |  Daily News.
+Florian Plag
+https://www.flickr.com/photos/florianplag/6192274881
+
+74b714ee6721e879  |  Bags
+Sjors Provoost
+https://www.flickr.com/photos/provoost/5389859901
+
+764a6db86605f58f  |  The Gate
+Charlie
+https://www.flickr.com/photos/bakaotaku/5308591019
+
+76bf36737e507b44  |  Honeymoon
+Parker Knight
+https://www.flickr.com/photos/rocketboom/2812237506
+
+7db870690c5cb120  |  Epic Fireworks Grand Opening Day Thursday 9th September 2010
+Epic Fireworks
+https://www.flickr.com/photos/epicfireworks/4979349532
+
+7eea08daf240eb8f  |  Oh, no! The Milk is running out!
+Julie Jordan Scott
+https://www.flickr.com/photos/juliejordanscott/4340287749/
+
+82fb8e87c2ec2384  |  Restaurant Street in Aeon Bukit Indah #johorbahru
+Sharon Harper
+https://www.flickr.com/photos/wavemaiden/18972265841
+
+83924c0047b07a59  |  2012-07-04_16-27-18_75
+Margaret W. Carruthers
+https://www.flickr.com/photos/64167416@N03/7582926910
+
+91a35b594e55327e  |  IMG_7033
+Michael Edson
+https://www.flickr.com/photos/46758972@N00/5732152738
+
+935eee2ccb50c526  |  Cold meat stalls at the Mercado Central
+Heather Cowper
+https://www.flickr.com/photos/heatheronhertravels/2409185059
+
+9520a3996fd18cef  |  Chucherias
+Alejandro Forero Cuervo
+https://www.flickr.com/photos/aforero/1391015312
+
+96078854683b9bd1  |  Street Market in Beijing
+Robin Zebrowski
+https://www.flickr.com/photos/firepile/3654034811
+
+969d706c99dff302  |  Fashion/WDCB Open House 2
+COD Newsroom
+https://www.flickr.com/photos/codnewsroom/12107543646
+
+9abe61c3a5152516  |  Viaje a Holanda a mediados de 2007
+Juan Pablo Olmo
+https://www.flickr.com/photos/juanpol/2304514390/
+
+a0cb27bcc57f923d  |  librairie, le 104 (PARIS XIXe,FR75)
+jean-louis Zimmermann
+https://www.flickr.com/photos/jeanlouis_zimmermann/5223313607
+
+a19cad70e397a8c1  |  @frostcovered loves his manly shopping cart! #upsticksandgo #shopping #myman #trolleyman #bangkok #Thailand #gatewaymall #ekkamai #michfrost #everyday #travelgram #travellinglife
+UpSticksNGo Crew
+https://www.flickr.com/photos/upsticksngo/15708402528
+
+ad2175a99f85850f  |  06405 Mercado Tsukiji, Tokio
+Pablo Sanchez
+https://www.flickr.com/photos/pablosanchez/516972845
+
+ae5a2f4e514d067f  |  千日前のたこ焼き
+陳 ポーハン
+https://www.flickr.com/photos/pohan-camera/62084701
+
+b51943978c2ff6bc  |  Cheese in Carlplatz
+Philip Matarese
+https://www.flickr.com/photos/philipmatarese/2837133493
+
+b5a1a0b0689eebd9  |  Pharmacist
+John Pavelka
+https://www.flickr.com/photos/28705377@N04/3828302680
+
+b638261829b01b39  |  Untitled
+Julia Rubinic
+https://www.flickr.com/photos/jrubinic/11739177515
+
+b63ef8e87f49cc03  |  Libreria Della Spada, Firenze
+Monica Arellano-Ongpin
+https://www.flickr.com/photos/maong/3588079287
+
+b9f9e8a90d1195aa  |  Johor Bahru Outing July 2013 009
+Ronald Tagra
+https://www.flickr.com/photos/kamsky/7676525258
+
+baa921f3b5c80cbe  |  The Spice King
+nfo
+https://www.flickr.com/photos/nfo/415751487
+
+bc6f9633881802cb  |  Multicolored gumballs
+Ethan Hein
+https://www.flickr.com/photos/ethanhein/16491210959
+
+c0429c0f2e191442  |  Lospollos
+bluecatproject
+https://www.flickr.com/photos/bluecatproject/2501841324
+
+c1725626a8eba2d9  |  Kund och medarbetare i Egenvården på Apoteksgruppen
+Apoteksgruppen
+https://www.flickr.com/photos/apoteksgruppen/12811644464
+
+c197d7603d30b952  |  Father and Son
+M. Clarise Moore
+https://www.flickr.com/photos/27941166@N08/5408421597
+
+c5a07b0e733aeb0e  |  fruit du montroyal
+kelfoto
+https://www.flickr.com/photos/kelfoto/266235002
+
+c66a415cee1d5c05  |  Uncle Sam wants you ... to be here - bring your talent and expertise to Israel
+U.S. Army Corps of Engineers Europe District
+https://www.flickr.com/photos/europedistrict/4472707681
+
+c7a8a2e1d8f80cd1  |  Secretaria de Saúde treinará 50 farmacêuticos para atendimento clínico
+Agência Brasília
+https://www.flickr.com/photos/agenciabrasilia/19648143774
+
+c93b03dafd840d08  |  Sweet shop, market, Aviles
+Paul Wilkinson
+https://www.flickr.com/photos/eepaul/6072845173
+
+cb4fd819d272a326  |  Aldo shoes in Tel Aviv, Israel
+David Shankbone
+https://www.flickr.com/photos/shankbone/3410917423
+
+cc05b998c919b9ed  |  Bluewater
+Rictor Norton  &amp; David Allen
+https://www.flickr.com/photos/rictor-and-david/5336630859
+
+d0c416a8df6f89d0  |  Houston, we don't have a problem
+Carlos Correa Loyola
+https://www.flickr.com/photos/calu777/2047881497
+
+d6eb18235d52898c  |  WizWorld-38.jpg
+jiwasz
+https://www.flickr.com/photos/jiwasz/5862162512
+
+dd945c9e4db8bcf5  |  Club Car Airport
+garysan97
+https://www.flickr.com/photos/16983197@N06/7704194996
+
+de9b25caf58e014d  |  Puesto de revistas
+ckmck
+https://www.flickr.com/photos/selipu/4365503827
+
+e42ce843c6e48119  |  Cronópio
+Helder Ribeiro
+https://www.flickr.com/photos/obvio171/5797810117
+
+e9cfa76efd504ff8  |  Charles Alleneck's wild office at ILM
+Robert Scoble
+https://www.flickr.com/photos/scobleizer/4277819177
+
+f26bc2f1423770bc  |  Dating for dummies
+Brian Teutsch
+https://www.flickr.com/photos/brianteutsch/48906373
+
+f2d8a633a55c2092  |  the biggest Muji I've ever seen
+Dani Lurie
+https://www.flickr.com/photos/slushpup/3158727130
+
+f4700769d926756c  |  San Telmo News stand
+Phil Whitehouse
+https://www.flickr.com/photos/philliecasablanca/2052758726
+
+f8984859740133f8  |  new turkey
+Beshef
+https://www.flickr.com/photos/sharif/2649526597
+
+ff1ebaae4b5dc3af  |  Paris France
+Glen Edelson
+https://www.flickr.com/photos/glenirah/4141136398

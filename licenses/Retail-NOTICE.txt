@@ -1,0 +1,166 @@
+Flow26 2.4.2 | Retail appearance model and evaluation credits
+
+The release contains a frozen vision encoder and fitted classifier parameters.
+It does not include source photographs, recordings, person crops, per-person
+embeddings or raw dataset annotations. The model estimates appearance for
+aggregate counts. Dataset labels reflect annotations and cannot establish a
+person's gender. No source author or publisher endorses Flow26.
+
+OpenAI CLIP ViT-B/32
+--------------------
+Alec Radford et al., Learning Transferable Visual Models From Natural
+Language Supervision, ICML 2021.
+https://github.com/openai/CLIP
+https://huggingface.co/openai/clip-vit-base-patch32
+Xenova converted the model to ONNX for Transformers.js. Flow26 uses the
+quantized image encoder unchanged and trains a separate linear classifier
+on normalized image features. The ONNX model card specifies MIT.
+https://huggingface.co/Xenova/clip-vit-base-patch32/tree/6b7c523703ae26e39be4b03774966f8571c7f523
+onnx/vision_model_quantized.onnx
+SHA-256 583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299
+https://github.com/openai/CLIP/blob/main/LICENSE
+
+MIT License
+
+Copyright (c) 2021 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+MALL-VLM 1.0 | Person box sizes and detector checks
+---------------------------------------------------
+MALL-VLM authors, Multi-Camera Person Re-Identification and Multi-Object
+Tracking in Shopping Malls. Dataset and devkit published by harshm2601.
+https://github.com/harshm2601/mall-vlm-devkit
+CC BY 4.0   https://creativecommons.org/licenses/by/4.0/
+https://storage.googleapis.com/tecla/mall-vlm-train.zip
+Training annotations.json
+SHA-256 54be05ba0f3a154b8af29cb52a2e7822c302563a101d21b3de8c7c58e4367451
+
+Flow26 used the heights of 76,029 person boxes from the training split,
+excluding distractors. Each box height was scaled to a frame height of
+720 pixels. The resulting distribution guided downsampling of PA-100K
+training examples to simulate distant views. MALL-VLM provides no gender
+labels. No visual features from its frames were fitted to gender targets.
+A separate detector check used 100 frames across 22 cameras and the
+published test identities. Some frames also contain other split identities.
+
+PA-100K | Supervised training
+-----------------------------
+Xihui Liu, Haiyu Zhao, Maoqing Tian, Lu Sheng, Jing Shao, Junjie Yan and
+Xiaogang Wang, HydraPlus-Net: Attentive Deep Features for Pedestrian
+Analysis, ICCV 2017. See also PA100K.txt for earlier model versions.
+https://github.com/xh-liu/HydraPlus-Net#pa-100k-dataset
+CC BY 4.0   https://creativecommons.org/licenses/by/4.0/
+https://huggingface.co/datasets/tuandunghcmut/PA-100K/tree/a06cc5e8fddd6a45c03b48cb8074fc852692d24e/data
+
+Flow26 used 1,800 training crops with a single view and the 18-60 age tag.
+Each label contributed 300 front, 300 side and 300 back views. Crops were
+deduplicated at 80 x 160 and downsampled where applicable, then padded
+and normalized for the encoder. Sample balancing sets no visitor quota.
+
+Open Images | Supervised retail examples
+----------------------------------------
+Alina Kuznetsova et al., The Open Images Dataset V4: Unified image
+classification, object detection, and visual relationship detection at scale,
+IJCV 2020.
+https://storage.googleapis.com/openimages/web/factsfigures_v7.html#licenses
+Annotations by Google LLC, CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+Images listed in the source metadata under CC BY 2.0
+https://creativecommons.org/licenses/by/2.0/
+See OpenImages-credits.txt for titles, authors and original source links.
+
+Flow26 used 189 Man or Woman boxes in 88 photographs tagged with a retail
+or shopping context. The photos came from the Open Images validation and
+test partitions. These examples are training data for Flow26 and were
+excluded from its evaluation. Crops were resized, padded and normalized.
+These photographs are not a labeled time series or a camera count.
+
+JAAD 2.0 | Supervised video examples and separate evaluation
+------------------------------------------------------------
+Amir Rasouli, Iuliia Kotseruba and John K. Tsotsos, Are They Going to Cross?
+A Benchmark Dataset and Baseline for Pedestrian Crosswalk Behavior, ICCVW 2017.
+https://data.nvision2.eecs.yorku.ca/JAAD_dataset/
+https://github.com/ykotseruba/JAAD/tree/JAAD_2.0
+
+For this version, 160 adult-labeled tracks with usable image evidence in
+60 clips from the official training partition contributed features. Up to
+three observations per track were combined using quality weights. The
+validation and test partitions were kept separate from the training fit.
+The JAAD authors release the videos and annotations under the MIT License.
+
+MIT License
+
+Copyright (c) 2018 ykotseruba
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Consumers and BID | Noncommercial research evaluation only
+-----------------------------------------------------------
+I.-I. Panagos, A. P. Giotis, S. Sofianopoulos and C. Nikou, A New Benchmark
+for Consumer Visual Tracking and Apparent Demographic Estimation from RGB
+and Thermal Images, Sensors 2023, 23, 9510.
+https://doi.org/10.3390/s23239510
+https://www.kaggle.com/datasets/angelosgiotis/consumers-bid
+Copyright (c) 2023 Angelos P. Giotis, Iason-Ioannis Panagos, Christophoros Nikou
+CC BY-NC-ND 4.0   https://creativecommons.org/licenses/by-nc-nd/4.0/
+
+The public test release contains anonymized retail sequences and
+annotations. It was used solely for a separate research comparison with
+the published person boxes and tracks. No training examples, features
+or classifier weights were derived from it for distribution. This release
+contains none of the dataset and grants no rights to use that dataset.
+
+Visible outlines and view-specific calibration
+---------------------------------------------
+Ultralytics YOLO26n-seg, AGPL-3.0, see models/AGPL-3.0.txt
+https://github.com/ultralytics/ultralytics
+https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-seg.pt
+SHA-256 361fbfabab285c3237700b6bb91d7ecfa602cd945fffda8dbe1242829b71e73f
+Exported to ONNX at 384x256, with variable export metadata removed.
+Flow26 combines the central detected instance with the MediaPipe foreground
+probability to refine its boundary. See MediaPipe-NOTICE.txt. The three
+view-specific linear models were fitted on the PA training selection above.
+See windows/fit_views.py for the input contract and scripts.
+
+Penn-Fudan pedestrian dataset. Research evaluation of visible contours only.
+Liming Wang, Jianbo Shi, Gang Song and I-fan Shen, Object Detection Combining
+Recognition and Segmentation, ACCV 2007.
+https://www.cis.upenn.edu/~jshi/ped_html/
+PennFudanPed.zip SHA-256
+9095a9613c95586f1c7f2a327d454833d16e0f5e17e5f83d35027ffd315b48e2
+No images, masks or original annotations are redistributed or used to train
+the released models. The first 56 images in filename order were used for
+development. The final measurement used the remaining 114 images.

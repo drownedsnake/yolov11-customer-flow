@@ -131,6 +131,13 @@ def split_text(counts):
     return f"男 {counts['male']}   女 {counts['female']}   未判 {counts['unknown']}"
 
 
+def appearance_text(male, female, total):
+    from reporting import appearance_rates
+    coverage, men, women = ("—" if rate is None else f"{rate:.1%}"
+                            for rate in appearance_rates(male, female, total))
+    return f"已判定中  男 {men}    女 {women}     ·     判定覆盖率 {coverage}"
+
+
 def screen_counts(record):
     """Use the same attribute votes as the direction panels, including turns and rear views."""
     keys = ("male", "female", "unknown")
@@ -361,7 +368,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.logo = apply_icon(root)
-        root.title("Flow26    |    本地客流工作台    2.4.1")
+        root.title("Flow26    |    本地客流工作台    2.4.2")
         width = min(1440, root.winfo_screenwidth()-34)
         root.geometry(f"{width}x{min(880, root.winfo_screenheight()-84)}")
         root.minsize(955, 605)
@@ -550,14 +557,16 @@ class App:
 
     def metrics(self, root):
         overview = ttk.Frame(root)
-        overview.pack(fill="x", pady=11, padx=18)
+        overview.pack(fill="x", pady=(7, 6), padx=18)
         overview.columnconfigure(0, weight=10, uniform="band")
         overview.columnconfigure(2, weight=11, uniform="band")
         strip = ttk.Frame(overview)
         strip.grid(row=0, column=0, sticky="nsew")
-        tk.Frame(overview, width=1, bg=LINE).grid(row=0, column=1, sticky="ns", pady=5)
+        self.shares = ttk.Label(overview, foreground=MUTED, font=(FONT, -13))
+        self.shares.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        tk.Frame(overview, width=1, bg=LINE).grid(row=0, column=1, rowspan=2, sticky="ns", pady=5)
         base = ttk.Frame(overview)
-        base.grid(row=0, column=2, sticky="nsew")
+        base.grid(row=0, column=2, rowspan=2, sticky="ew")
         self.counts, self.tiles = {}, {}
         for label in ("总人数", "总人次", "男", "女", "背面", "未判定"):
             tile = self.tiles[label] = ttk.Frame(strip)
@@ -1383,6 +1392,7 @@ class App:
             self.directions = empty_motion()
         values = {"总人数": male+female+unknown, "总人次": forward+reverse, "正向": forward,
                   "反向": reverse, "男": male, "女": female, "背面": back, "未判定": unknown}
+        self.shares.configure(text=appearance_text(male, female, values["总人数" if self.screen else "总人次"]))
         for label, widget in self.counts.items():
             if label in LABELS.values():
                 continue

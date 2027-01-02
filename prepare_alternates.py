@@ -152,9 +152,43 @@ def export_parts():
     PARTS.write_bytes(data)
 
 
+def export_outline(pt=None):
+    """Generate the person-instance mask model. Discard export timestamp metadata."""
+    import onnx
+    import torch
+    from ultralytics import YOLO as Model
+    os.environ.update(YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false")
+    url = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-seg.pt"
+    with (Path(pt).open("rb") if pt else urlopen(url, timeout=180)) as stream:
+        data = stream.read(7_000_000)
+    if hashlib.sha256(data).hexdigest() != "361fbfabab285c3237700b6bb91d7ecfa602cd945fffda8dbe1242829b71e73f":
+        raise ValueError("Invalid YOLO26n-seg weights")
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "yolo26n-seg.pt"
+        path.write_bytes(data)
+        torch.set_num_threads(1)
+        result = Model(str(path)).export(format="onnx", imgsz=[384, 256], batch=1,
+                                          simplify=False, opset=17, dynamic=False, device="cpu")
+        m = onnx.load(result)
+        del m.metadata_props[:]
+        onnx.checker.check_model(m)
+        (HERE / "outline.onnx").write_bytes(m.SerializeToString())
+
+
+def export_retail():
+    from retail_head import URL as address, SHA, VISION
+    with urlopen(address, timeout=240) as stream:
+        data = stream.read(100_000_000)
+    if hashlib.sha256(data).hexdigest() != SHA:
+        raise ValueError("Invalid visual encoder")
+    VISION.write_bytes(data)
+
+
 if __name__ == "__main__":
     HERE.mkdir(exist_ok=True)
     convert(source("xml"), source("bin"), HERE / "person-attributes-0238.onnx")
     export_yolo()
     export_balanced()
     export_parts()
+    export_retail()
+    export_outline()

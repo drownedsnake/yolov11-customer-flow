@@ -217,6 +217,13 @@ def _breakdown(rows, columns):
     return values
 
 
+def appearance_rates(male, female, total):
+    """Coverage uses all events. Each appearance share uses classified events only."""
+    known = male + female
+    return (known / total if total and known <= total else None,
+            male / known if known else None, female / known if known else None)
+
+
 def _rates(counts, minutes):
     if not minutes:
         return [None] * 3
@@ -255,7 +262,7 @@ def _period(rows, legacy):
 def _sheet_name(book, name):
     name = re.sub(r"[\\/:?*\[\]]", "-", name).strip(" '")[:31] or "分时明细"
     keys = {key.casefold() for key in (*book.sheetnames, "汇总", "视频明细", "过线明细", "出现明细",
-                                       "朝向统计", "异常记录", "统计说明")}
+                                       "朝向统计", "男女比例", "异常记录", "统计说明")}
     unique = name
     i = 1
     while unique.casefold() in keys:
@@ -367,6 +374,32 @@ def _summary(book, groups, place, date_label, adjust, by_video, stop, screen):
                 _append(ws, ["按视频", rows[0].source, sum(r.total for r in rows), *_breakdown(rows, facing)])
 
 
+def _appearance_sheet(book, groups, screen, legacy):
+    rows = [row for _, group in groups for row in group]
+    ws = _sheet(book, "男女比例", "男女占比按已判定计算   ·   判定覆盖率按总数计算",
+                ["分组", "总数", "男", "女", "未判定", "已判定", "判定覆盖率", "男占比", "女占比"],
+                [18, 12, 12, 12, 12, 12, 18, 14, 14])
+
+    def append(group, total, male, female, unknown, role="data"):
+        rates = appearance_rates(male, female, total)
+        _append(ws, [group, total, male, female, unknown, male + female,
+                     *("—" if rate is None else rate for rate in rates)], role,
+                formats={6: "0.0%", 7: "0.0%", 8: "0.0%"})
+
+    append("总体", sum(r.total for r in rows), sum(r.male for r in rows),
+           sum(r.female for r in rows), sum(r.unknown for r in rows), "total")
+    if not screen and not (legacy and rows):
+        return
+    # Merged workbooks may have incomplete or contradictory orientation columns.
+    splits = _breakdown(rows, FACING_HEADERS)
+    if None in splits or any(sum(splits[j::3]) != sum(getattr(r, k) for r in rows)
+                             for j, k in enumerate(("male", "female", "unknown"))):
+        return
+    for i, caption in enumerate(FACING.values()):
+        counts = splits[3*i:3*i+3]
+        append(caption, sum(counts), *counts)
+
+
 def _video_sheets(book, results, by_video, back_direction, stop, screen):
     headers = ["视频", "状态", "开始时间", "录像秒数", "处理秒数", "解码帧", "分析帧", "总人数", "背面人数",
                "女性人数", "男性人数", "未判定人数"]
@@ -458,6 +491,8 @@ def _notes(book, errors, adjust, back_direction, legacy, screen):
             _append(ws, row)
     ws = _sheet(book, "统计说明", "计算口径", ["项目", "说明"], [20, 110])
     _append(ws, ["时间", "汇总的时间列为分钟。流量按总人次除以有效时长计算，合计采用总时长加权。"])
+    _append(ws, ["男女比例", "男占比、女占比只以已判定总数为分母。判定覆盖率 = 已判定 ÷ 总数。分母为零时显示 —。"])
+    _append(ws, ["比例口径", "采用有效记录的原始计数，未判定不分摊，背面不重复相加。历史修正系数不影响比例。"])
     if legacy:
         _append(ws, ["旧表时长", "优先使用时长（秒）列。缺失时按相邻时间的正间隔中位数估算末行，单行默认 5 分钟。"])
         _append(ws, ["旧表口径", "保留原表背面人数。画面旧表按完整的方向或朝向细分汇总男、女和未判定。若背面单列且没有可靠细分，背面人数并入未判定。"])
@@ -501,6 +536,7 @@ def _save(groups, results, by_video, output, place, date_label, adjust, back_dir
         _summary(book, groups, place, date_label, adjust, by_video, stop, screen)
         if results is not None:
             _video_sheets(book, results, by_video, back_direction, stop, screen)
+        _appearance_sheet(book, groups, screen, results is None)
         _notes(book, errors, adjust, back_direction, results is None, screen)
         book.save(temp)
         _check(stop)
@@ -553,7 +589,7 @@ def _tables(path):
         book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
         try:
             for ws in book:
-                if ws.title in {"视频明细", "朝向统计", "统计说明", "异常记录"} or ws.title.startswith(("过线明细", "出现明细")):
+                if ws.title in {"视频明细", "朝向统计", "男女比例", "统计说明", "异常记录"} or ws.title.startswith(("过线明细", "出现明细")):
                     continue
                 yield ws.title, list(ws.values)
         finally:

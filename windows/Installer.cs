@@ -1,5 +1,6 @@
 // Build for .NET Framework 4.8 with the ZIP digest of this release substituted by CI.
-// /test <new-directory> performs the same verified installation without GUI, links or launch.
+// /test <new-directory> [/desktop] installs without GUI or launch. Links are opt-in here.
+// /desktop <existing-directory> only creates or repairs a shortcut.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -10,6 +11,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -17,12 +19,12 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Flow26 本地客流分析与训练")]
 [assembly: AssemblyProduct("Flow26")]
-[assembly: AssemblyVersion("2.4.1.0")]
+[assembly: AssemblyVersion("2.4.2.0")]
 [assembly: AssemblyCopyright("copyright@drownedsnake")]
 
 internal sealed class InstallEngine
 {
-    internal const string VersionName = "2.4.1";
+    internal const string VersionName = "2.4.2";
 #if RUNTIME_233
     // The small standalone update gets only the runtime from the previous signed-off
     // release. Its application, installer scripts and launcher are never extracted.
@@ -279,8 +281,9 @@ internal sealed class InstallEngine
     {
         string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow26");
         string[] folders = {
-            Path.Combine(parent, "v2.4.0"), Path.Combine(standard, "v2.4.0"), Path.Combine(source, "v2.4.0"),
             UpdateOrigin(),
+            Path.Combine(parent, "v2.4.1"), Path.Combine(standard, "v2.4.1"), Path.Combine(source, "v2.4.1"),
+            Path.Combine(parent, "v2.4.0"), Path.Combine(standard, "v2.4.0"), Path.Combine(source, "v2.4.0"),
             Path.Combine(parent, "v2.3.3"), Path.Combine(standard, "v2.3.3"), Path.Combine(source, "v2.3.3"),
             Path.Combine(parent, "v2.3.2"), Path.Combine(standard, "v2.3.2"), Path.Combine(source, "v2.3.2"),
             Path.Combine(parent, "v2.3.1"), Path.Combine(standard, "v2.3.1"), Path.Combine(source, "v2.3.1"),
@@ -302,6 +305,7 @@ internal sealed class InstallEngine
                 // This only identifies the source for diagnostics. CopyRuntime verifies
                 // every byte against the same embedded manifest for all supported versions.
                 string name = Path.GetFileName(old);
+                bool from241 = String.Equals(name, "v2.4.1", StringComparison.OrdinalIgnoreCase);
                 bool from240 = String.Equals(name, "v2.4.0", StringComparison.OrdinalIgnoreCase)
                     || (!String.Equals(name, "v2.3.3", StringComparison.OrdinalIgnoreCase)
                         && File.Exists(Path.Combine(old, "app_update.py")));
@@ -316,7 +320,8 @@ internal sealed class InstallEngine
                 bool from220 = String.Equals(name, "v2.2.0", StringComparison.OrdinalIgnoreCase)
                     || (!String.Equals(name, "v2.1.0", StringComparison.OrdinalIgnoreCase)
                         && File.Exists(Path.Combine(old, "orientation.py")));
-                Update(99, from240 ? "REUSED_V240  ·  已离线复用校验通过的 2.4.0 运行环境"
+                Update(99, from241 ? "REUSED_V241  ·  已离线复用校验通过的 2.4.1 运行环境"
+                                   : from240 ? "REUSED_V240  ·  已离线复用校验通过的 2.4.0 运行环境"
                                    : from233 ? "REUSED_V233  ·  已离线复用校验通过的 2.3.3 运行环境"
                                    : from232 ? "REUSED_V232  ·  已离线复用校验通过的 2.3.2 运行环境"
                                    : from231 ? "REUSED_V231  ·  已离线复用校验通过的 2.3.1 运行环境"
@@ -400,6 +405,9 @@ internal sealed class InstallEngine
             "models/yolo26s.onnx", "models/person-attributes-0238.onnx", "models/attributes-balanced.onnx",
             "app_menu.py", "app_update.py", "balanced_attributes.py", "licenses/PA100K.txt",
             "silhouette.py", "appearance_cues.py", "presets/appearance-cues.json", "models/parts.onnx",
+            "models/outline.onnx", "presets/three-views.json",
+            "retail_head.py", "presets/retail-head.json", "models/retail-vision.onnx",
+            "licenses/Retail-NOTICE.txt", "licenses/OpenImages-credits.txt",
             "models/flow26n-person.onnx", "models/person-attributes.onnx", "models/yolo26n.pt",
             "python/Lib/site-packages/torch/lib/torch_cpu.dll", "gpu/torch/lib/torch_cuda.dll"
         };
@@ -466,12 +474,139 @@ internal sealed class InstallEngine
     }
 }
 
+// Use Windows' Unicode Shell Link implementation directly. This works without
+// Windows Script Host and preserves Chinese names on non-Chinese installations.
+internal static class DesktopShortcut
+{
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    private class ShellLink { }
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr data, int flags);
+        void GetIDList(out IntPtr id);
+        void SetIDList(IntPtr id);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetHotkey(out short key);
+        void SetHotkey(short key);
+        void GetShowCmd(out int cmd);
+        void SetShowCmd(int cmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, int reserved);
+        void Resolve(IntPtr owner, int flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern void SHChangeNotify(int code, uint flags, string file, IntPtr other);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string source, string target, int flags);
+
+    private static void Save(string file, string folder)
+    {
+        string exe = Path.Combine(folder, "Flow26.exe");
+        IShellLinkW link = (IShellLinkW)new ShellLink();
+        try
+        {
+            link.SetPath(exe);
+            link.SetWorkingDirectory(folder);
+            link.SetIconLocation(exe, 0);
+            link.SetDescription("Flow26  ·  本地客流工作台");
+            ((IPersistFile)link).Save(file, true);
+        }
+        finally { Marshal.FinalReleaseComObject(link); }
+    }
+
+    private static bool Same(string path, string other)
+    {
+        return String.Equals(Environment.ExpandEnvironmentVariables(path), other, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // A null folder checks whether an existing, uncustomised link belongs to
+    // Flow26. Never follow a link to find or run an old target.
+    private static bool Matches(string file, string folder)
+    {
+        IShellLinkW link = (IShellLinkW)new ShellLink();
+        try
+        {
+            ((IPersistFile)link).Load(file, 0);
+            StringBuilder text = new StringBuilder(32768);
+            link.GetArguments(text, text.Capacity);
+            if (text.Length != 0) return false;
+            link.GetPath(text, text.Capacity, IntPtr.Zero, 4);  // SLGP_RAWPATH
+            string exe = Environment.ExpandEnvironmentVariables(text.ToString());
+            if (!String.Equals(Path.GetFileName(exe), "Flow26.exe", StringComparison.OrdinalIgnoreCase)) return false;
+            string parent = Path.GetDirectoryName(exe);
+            if (folder != null && !Same(exe, Path.Combine(folder, "Flow26.exe"))) return false;
+            link.GetWorkingDirectory(text, text.Capacity);
+            if (!Same(text.ToString(), parent)) return false;
+            int index;
+            link.GetIconLocation(text, text.Capacity, out index);
+            return index == 0 && Same(text.ToString(), exe);
+        }
+        catch (COMException) { return false; }
+        catch (ArgumentException) { return false; }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        finally { Marshal.FinalReleaseComObject(link); }
+    }
+
+    internal static string Create(string path)
+    {
+        string folder = Path.GetFullPath(path);
+        if (folder.Length > Path.GetPathRoot(folder).Length)
+            folder = folder.TrimEnd(new char[] { Path.DirectorySeparatorChar });
+        foreach (string part in new string[] { "Flow26.exe", "local_app.py", "windows/Flow26.ico", "python/pythonw.exe" })
+        {
+            if (!File.Exists(Path.Combine(folder, part)))
+                throw new FileNotFoundException("请选择已安装的 Flow26 文件夹，缺少 " + part + "。");
+        }
+        // DesktopDirectory follows the current account's redirected folder
+        // (including OneDrive). The logical Desktop is not a filesystem path.
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory,
+                                                   Environment.SpecialFolderOption.Create);
+        if (String.IsNullOrEmpty(desktop) || !Directory.Exists(desktop))
+            throw new DirectoryNotFoundException("无法访问当前账户的桌面。请检查桌面文件夹的位置和权限。");
+        string temp = Path.Combine(desktop, "Flow26-" + Guid.NewGuid().ToString("N") + ".lnk");
+        try
+        {
+            Save(temp, folder);
+            if (!Matches(temp, folder)) throw new IOException("无法验证快捷方式中的启动路径。");
+            for (int i = 1; i <= 100; i++)
+            {
+                string name = Path.Combine(desktop, i == 1 ? "Flow26.lnk" : "Flow26 (" + i + ").lnk");
+                bool replace = File.Exists(name);
+                if (Directory.Exists(name) || (replace && !Matches(name, null))) continue;
+                // Publish only after the temporary file has been read back.
+                // An unrelated item at the same name must survive the upgrade.
+                if (!MoveFileEx(temp, name, replace ? 1 : 0))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!Matches(name, folder)) throw new IOException("无法验证已保存的桌面快捷方式。\r\n" + name);
+                SHChangeNotify(replace ? 0x2000 : 0x2, 0x5, name, IntPtr.Zero);  // UPDATEITEM / CREATE, PATHW
+                return name;
+            }
+            throw new IOException("桌面上存在过多同名项目。请整理后重试。");
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+}
+
 internal sealed class Setup : Form
 {
     private readonly BackgroundWorker worker = new BackgroundWorker();
     private readonly Label status = new Label();
     private readonly TextBox folder = new TextBox();
     private readonly Button browse = new Button();
+    private readonly Button repair = new Button();
     private readonly Button primary = new Button();
     private readonly Button secondary = new Button();
     private readonly ProgressBar progress = new ProgressBar();
@@ -533,7 +668,21 @@ internal sealed class Setup : Form
         };
         shortcut.Checked = true;
         shortcut.Text = "创建桌面快捷方式";
-        Add(shortcut, 28, 192, 400, 25);
+        Add(shortcut, 28, 192, 300, 25);
+        repair.Text = "补建桌面快捷方式";
+        repair.FlatStyle = FlatStyle.Flat;
+        repair.FlatAppearance.BorderColor = browse.FlatAppearance.BorderColor;
+        Add(repair, 374, 190, 164, 30);
+        repair.Click += delegate {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "选择已安装的 Flow26.exe 所在文件夹。只创建快捷方式，不会重新安装。";
+                dialog.ShowNewFolderButton = false;
+                if (Directory.Exists(folder.Text)) dialog.SelectedPath = folder.Text;
+                else if (origin != null) dialog.SelectedPath = origin;
+                if (dialog.ShowDialog(this) == DialogResult.OK) CreateLink(dialog.SelectedPath, false);
+            }
+        };
         Add(progress, 28, 228, 509, 8);
         status.Text = "仅安装至当前用户，不修改系统 Python 或显卡驱动。";
         status.ForeColor = muted;
@@ -599,7 +748,7 @@ internal sealed class Setup : Form
             return;
         }
         destination = folder.Text;
-        browse.Enabled = primary.Enabled = shortcut.Enabled = false;
+        browse.Enabled = primary.Enabled = shortcut.Enabled = repair.Enabled = false;
         secondary.Text = "取消";
         status.Text = "正在准备安装…";
         worker.RunWorkerAsync();
@@ -607,7 +756,7 @@ internal sealed class Setup : Form
 
     private void Finish(object sender, RunWorkerCompletedEventArgs e)
     {
-        primary.Enabled = secondary.Enabled = true;
+        primary.Enabled = secondary.Enabled = repair.Enabled = true;
         secondary.Text = "退出";
         if (e.Error != null)
         {
@@ -622,47 +771,35 @@ internal sealed class Setup : Form
         done = true;
         primary.Text = "打开 Flow26";
         status.Text = "安装完成，可直接打开 Flow26。";
-        if (shortcut.Checked)
-        {
-            try { CreateLink(); }
-            catch (Exception) { status.Text = "安装完成，桌面快捷方式未创建。可从安装位置直接打开 Flow26.exe。"; }
-        }
+        if (shortcut.Checked) CreateLink(destination, true);
     }
 
-    private void CreateLink()
+    private void CreateLink(string path, bool installed)
     {
-        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        if (!Directory.Exists(desktop)) throw new DirectoryNotFoundException();
-        string temp = Path.Combine(desktop, ".Flow26-" + Guid.NewGuid().ToString("N") + ".lnk");
-        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        object link = null;
-        try
+        string prefix = installed ? "安装完成。" : "";
+        while (true)
         {
-            link = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod,
-                                               null, shell, new object[] { temp });
-            link.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, link,
-                                        new object[] { Path.Combine(destination, "Flow26.exe") });
-            link.GetType().InvokeMember("IconLocation", BindingFlags.SetProperty, null, link,
-                                        new object[] { Path.Combine(destination, "Flow26.exe") + ",0" });
-            link.GetType().InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link,
-                                        new object[] { destination });
-            link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
-            string name = Path.Combine(desktop, "Flow26.lnk");
-            if (File.Exists(name)) name = Path.Combine(desktop, "Flow26 v" + InstallEngine.VersionName + ".lnk");
-            File.Move(temp, name);
-        }
-        finally
-        {
-            if (link != null) Marshal.FinalReleaseComObject(link);
-            Marshal.FinalReleaseComObject(shell);
-            if (File.Exists(temp)) File.Delete(temp);
+            try
+            {
+                string name = DesktopShortcut.Create(path);
+                status.Text = prefix + "已创建并核对桌面快捷方式。\r\n" + name;
+                return;
+            }
+            catch (Exception ex)
+            {
+                status.Text = prefix + "未创建桌面快捷方式，可随时点击“补建桌面快捷方式”。";
+                string detail = prefix + "桌面快捷方式创建失败。\r\n" + ex.Message +
+                    "\r\n\r\n程序位置：" + Path.Combine(path, "Flow26.exe");
+                if (MessageBox.Show(this, detail, "未创建桌面快捷方式", MessageBoxButtons.RetryCancel,
+                    MessageBoxIcon.Warning) != DialogResult.Retry) return;
+            }
         }
     }
 }
 
 internal static class Program
 {
-    private static int Test(string target)
+    private static int Test(string target, bool desktop)
     {
         try
         {
@@ -677,6 +814,7 @@ internal static class Program
                 try
                 {
                     new InstallEngine((p, msg) => writer.WriteLine("{0}% {1}", p, msg), () => false).Install(path);
+                    if (desktop) writer.WriteLine("DESKTOP_OK " + DesktopShortcut.Create(path));
                     writer.WriteLine("100% OK " + path);
                     return 0;
                 }
@@ -689,7 +827,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length == 2 && args[0] == "/test") return Test(args[1]);
+        if (args.Length == 2 && args[0] == "/test") return Test(args[1], false);
+        if (args.Length == 3 && args[0] == "/test" && args[2] == "/desktop") return Test(args[1], true);
+        if (args.Length == 2 && args[0] == "/desktop")
+        {
+            try { DesktopShortcut.Create(args[1]); return 0; }
+            catch (Exception) { return 1; }
+        }
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
