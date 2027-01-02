@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 import cv2
@@ -9,7 +10,7 @@ import numpy as np
 
 import attributes
 import video_dataset as data
-from detector import get_detector
+from detector import DEFAULT_MODEL, get_detector
 from train_local import train_project
 from training_state import digest, latest_checkpoint
 
@@ -137,7 +138,7 @@ def _crop_fingerprint(project, result, stop):
     crops = {}
     for crop, tag, _ in attributes._crops(project):
         data._check(stop)
-        if crop is None or crop.shape[0] < 32 or crop.shape[1] < 16:
+        if not attributes.usable_crop(crop):
             continue
         key = hashlib.sha256(cv2.resize(crop, (80, 160)).tobytes()).hexdigest()
         if key in crops and crops[key] != tag:
@@ -146,6 +147,10 @@ def _crop_fingerprint(project, result, stop):
             crops[key] = tag
             result[tag] += 1
     return _fingerprint(crops)
+
+
+CONFIDENCE = .25
+MATCH_IOU = .5
 
 
 def _score(predictions, truth):
@@ -159,72 +164,189 @@ def _score(predictions, truth):
             union = (x2-x1)*(y2-y1) + (c-a)*(d-b) - overlap
             if union > 0 and overlap/union > best:
                 best, index = overlap/union, j
-        if best >= .5:
+        if best >= MATCH_IOU:
             match += 1
             remaining.pop(index)
     return np.array([match, len(predictions)-match, len(remaining)], dtype=np.int64)
 
 
-def check_detector(model, weights=None, progress=None, stop=None):
-    """Compare the deployed operating point on the same validation frames."""
-    report = progress or (lambda text: None)
-    folder = Path(model).parents[2] / "dataset"
-    images = sorted((folder / "images" / "val").glob("*.jpg"))
-    detail = dict(activate=False, old_f1=None, new_f1=None, images=len(images), positives=0)
+def _truth(path):
+    boxes = []
+    for n, row in enumerate(path.read_text(encoding="utf8").splitlines(), 1):
+        if not row.strip():
+            continue
+        try:
+            kind, x, y, w, h = map(float, row.split())
+            box = [x-w/2, y-h/2, x+w/2, y+h/2]
+            # The writer rounds normalized YOLO coordinates to ten significant digits.
+            if (kind != 0 or not -1e-9 <= box[0] < box[2] <= 1+1e-9
+                    or not -1e-9 <= box[1] < box[3] <= 1+1e-9 or box in boxes):
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"请检查验证标注 {path.name} 第 {n} 行，存在无效或重复行人框。") from None
+        boxes.append(box)
+    return boxes
+
+
+def _training_run(path):
+    path = Path(path).resolve()
+    if path.parts[-3:] == ("run", "weights", "best.onnx"):
+        return path.parents[2]
+    return None
+
+
+def _holdout(folder, stop):
     records = []
-    for image in images:
+    seen = set()
+    for image in sorted((folder / "images" / "val").glob("*.jpg")):
         data._check(stop)
-        labels = (folder / "labels" / "val" / (image.stem + ".txt")).read_text(encoding="utf8")
-        truth = []
-        for row in labels.splitlines():
-            _, x, y, w, h = map(float, row.split())
-            truth.append([x-w/2, y-h/2, x+w/2, y+h/2])
-        records.append((image, truth))
-        detail["positives"] += int(bool(truth))
-    if detail["positives"] < 3:
-        detail["message"] = "含行人的验证图少于 3 张，候选已保存，暂不自动切换。"
+        label = folder / "labels" / "val" / (image.stem + ".txt")
+        if image.resolve() != image or label.resolve() != label or not label.is_file():
+            raise ValueError(f"验证图片或标签缺失、路径无效：{image.name}")
+        checksum = digest(image)
+        if checksum in seen:
+            raise ValueError("验证集含重复画面，请重新生成去重后的训练批次。")
+        seen.add(checksum)
+        records.append((image, checksum, _truth(label)))
+    return records
+
+
+def _check_split(folder, records, config, stop):
+    held = {checksum for _, checksum, _ in records}
+    train = list((folder / "images" / "train").glob("*.jpg"))
+    if len(train) != config.get("train_images", len(train)):
+        raise ValueError("训练集数量与训练记录不一致，请恢复原始数据集。")
+    for image in train:
+        data._check(stop)
+        if image.resolve() != image or digest(image) in held:
+            raise ValueError("训练集与验证集存在相同画面或无效路径，请重新划分数据集。")
+
+
+def check_detector(model, weights=None, progress=None, stop=None, *, dataset=None):
+    """Compare two actual ONNX detectors on one immutable reviewed holdout.
+
+    Counts are per frame, before tracking. A tie is never a reason to switch.
+    """
+    start = time.perf_counter()
+    report = progress or (lambda text: None)
+    data._check(stop)
+    folder = (Path(dataset) if dataset is not None else Path(model).parents[2] / "dataset").resolve()
+    config = _read(folder.parent / "config.json")
+    records = _holdout(folder, stop)
+    detail = dict(activate=False, images=len(records), positives=sum(bool(row[2]) for row in records),
+                  threshold=CONFIDENCE, iou=MATCH_IOU, hard_cases=[],
+                  dataset_sha256=_fingerprint([(image.name, checksum, truth) for image, checksum, truth in records]))
+    for prefix in ("old_", "new_"):
+        for field in ("tp", "fp", "fn", "precision", "recall", "f1", "mae", "seconds", "sha256"):
+            detail[prefix + field] = None
+
+    def finish(message):
+        data._check(stop)
+        detail.update(message=message, seconds=time.perf_counter() - start)
         return detail
-    report(f"正在对比新旧行人模型 · 同一验证集 {len(images)} 张")
-    old, new = get_detector(weights), get_detector(model)
-    totals = np.zeros((2, 3), np.int64)
-    for i, (image, boxes) in enumerate(records, 1):
+
+    if config.get("include_unreviewed") is not False:
+        return finish("验证集包含未确认标注或缺少审核记录，保留原模型。")
+    if detail["positives"] < 3:
+        return finish("含行人的验证图少于 3 张，保留原模型。")
+    if len(records) != config.get("val_images", len(records)):
+        raise ValueError("验证集数量与训练记录不一致，请恢复原始数据集。")
+    _check_split(folder, records, config, stop)
+    baseline = Path(weights or DEFAULT_MODEL)
+    detail["old_sha256"], detail["new_sha256"] = digest(baseline), digest(model)
+    if detail["old_sha256"] == detail["new_sha256"]:
+        return finish("两个模型内容相同，保留当前版本。")
+    # If the held-out split moved, a local model may have trained on these frames.
+    for path in (model, baseline):
+        run = _training_run(path)
+        if not run or not (run / "config.json").is_file() or run / "dataset" == folder:
+            continue
+        source = _read(run / "config.json")
+        if path == model and source.get("include_unreviewed") is not False:
+            return finish("候选模型使用了未确认标注，保留原模型。")
+        _check_split(run / "dataset", records, source, stop)
+    report(f"正在对比新旧行人模型 · 同一验证集 {len(records)} 张")
+    detectors = (get_detector(weights), get_detector(model))
+    totals = np.zeros((2, 4), np.int64)
+    elapsed = [0., 0.]
+    cases = []
+    for i, (image, checksum, boxes) in enumerate(records, 1):
         data._check(stop)
-        frame = attributes.decode(image)
+        raw = image.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != checksum:
+            raise ValueError(f"验证图已变更：{image.name}")
+        frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
             raise ValueError(f"无法读取验证图 {image.name}")
         h, w = frame.shape[:2]
         truth = np.asarray(boxes).reshape(-1, 4) * [w, h, w, h]
-        for j, detector in enumerate((old, new)):
-            totals[j] += _score(detector.detect(frame, .25), truth)
+        row = dict(image=image.relative_to(folder).as_posix(), truth=len(boxes))
+        for j, prefix in enumerate(("old", "new")):
+            data._check(stop)
+            tick = time.perf_counter()
+            predictions = detectors[j].detect(frame, CONFIDENCE)
+            elapsed[j] += time.perf_counter() - tick
+            if len(predictions) and not np.isfinite(predictions).all():
+                raise ValueError("检测输出有无效数值，已停止对比。")
+            tp, fp, fn = map(int, _score(predictions, truth))
+            totals[j] += (tp, fp, fn, abs(fp - fn))
+            row.update({prefix+"_tp": tp, prefix+"_fp": fp, prefix+"_fn": fn})
+        if row["old_fp"] or row["old_fn"] or row["new_fp"] or row["new_fn"]:
+            cases.append(row)
         if i % 25 == 0:
-            report(f"行人模型对比 · {i}/{len(images)} 张")
-    for prefix, (tp, fp, fn) in zip(("old", "new"), totals):
-        detail[prefix+"_f1"] = float(2*tp / max(1, 2*tp+fp+fn))
-        detail[prefix+"_recall"] = float(tp / max(1, tp+fn))
-    detail["activate"] = (detail["new_f1"] > 0 and detail["new_f1"] >= detail["old_f1"]
-                          and detail["new_recall"] >= detail["old_recall"])
-    detail["message"] = (f"验证检测 F1 {detail['old_f1']:.3f} → {detail['new_f1']:.3f}，"
-                         f"召回率 {detail['old_recall']:.3f} → {detail['new_recall']:.3f}。"
-                         + ("已通过对比。" if detail["activate"] else "未通过对比，保留原模型。"))
-    return detail
+            report(f"行人模型对比 · {i}/{len(records)} 张")
+    if detail["old_sha256"] != digest(baseline) or detail["new_sha256"] != digest(model):
+        raise ValueError("对比期间模型文件发生变化，请重新对比。")
+    for j, prefix in enumerate(("old_", "new_")):
+        tp, fp, fn, error = map(int, totals[j])
+        metrics = dict(tp=tp, fp=fp, fn=fn, precision=tp/max(1, tp+fp), recall=tp/max(1, tp+fn),
+                       f1=2*tp/max(1, 2*tp+fp+fn), mae=error/len(records), seconds=elapsed[j])
+        detail.update({prefix + key: value for key, value in metrics.items()})
+    cases.sort(key=lambda r: (-r["new_fn"], -r["new_fp"], -r["old_fn"], -r["old_fp"], r["image"]))
+    detail["hard_cases"] = cases[:20]
+    changes = (detail["new_f1"] - detail["old_f1"], detail["new_recall"] - detail["old_recall"],
+               detail["old_mae"] - detail["new_mae"])
+    detail["activate"] = detail["new_f1"] > 0 and min(changes) >= 0 and max(changes) > 0
+    return finish(f"检测 F1 {detail['old_f1']:.3f} → {detail['new_f1']:.3f}，"
+                  f"召回率 {detail['old_recall']:.3f} → {detail['new_recall']:.3f}，"
+                  f"每帧人数平均绝对误差 {detail['old_mae']:.3f} → {detail['new_mae']:.3f}。"
+                  + ("通过对比。" if detail["activate"] else "指标持平、回退或未检出行人，保留原模型。"))
+
+
+def _active_start(project, weights):
+    """Follow rollbacks. Do not resume a rejected or unrelated training run."""
+    run = _training_run(weights) if weights else None
+    if not run or run.parent != Path(project).resolve() / "training":
+        return "base"
+    info = _read(run / "verified.json")
+    if not info.get("state_sha256"):
+        return "base"
+    state = Path(weights).resolve().with_name("person_state.npz")
+    if state.resolve() != state or digest(state) != info["state_sha256"] or digest(weights) != info.get("sha256"):
+        raise ValueError("当前模型或续训快照已变更，请选择其他版本。")
+    return state
 
 
 def _train_detector(project, weights, progress, stop, result, **options):
-    if not weights:
-        previous = latest_checkpoint(project)
-        if previous:
-            previous = previous.with_name("best.onnx")
-            if previous.is_file():
-                weights = previous
-    candidate = Path(train_project(project, **options, include_unreviewed=False, candidate_only=True,
-                                   device="auto", progress=progress, stop=stop))
+    if options.get("initial", "auto") == "auto":
+        options["initial"] = _active_start(project, weights)
+    options.setdefault("device", "auto")
+    options.setdefault("include_unreviewed", False)
+    candidate = Path(train_project(project, **options, candidate_only=True, progress=progress, stop=stop))
     result["detector"] = candidate
     run = candidate.parents[2]
     result["validation"] = validation = check_detector(candidate, weights, progress, stop)
+    data._check(stop)
+    result["activate"] = False
+    marker = run / "quick_candidate.json"
+    if validation["activate"]:
+        checked = digest(candidate)
+        if _read(marker).get("sha256") != checked or validation.get("new_sha256", checked) != checked:
+            raise ValueError("候选模型已变更，未启用。")
     _save(run / "quick_validation.json", validation)
     data._check(stop)
     if validation["activate"]:
-        os.replace(run / "quick_candidate.json", run / "verified.json")
+        os.replace(marker, run / "verified.json")
         result["activate"] = True
     return candidate
 

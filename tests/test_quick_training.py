@@ -125,7 +125,7 @@ class QuickTrainingTests(unittest.TestCase):
         self.assertTrue(first["activate"] and first["improved"])
         self.assertFalse(self.detector.call_args.kwargs["include_unreviewed"])
         self.assertTrue(self.detector.call_args.kwargs["candidate_only"])
-        self.assertEqual(self.detector.call_args.kwargs["initial"], "auto")
+        self.assertEqual(self.detector.call_args.kwargs["initial"], "base")
         self.assertEqual(quick.run_quick(self.project)["status"], "unchanged")
         data.save_labels(self.project, rows[0]["id"], BOXES, TAGS[::-1])
         updated = quick.run_quick(self.project)
@@ -142,10 +142,35 @@ class QuickTrainingTests(unittest.TestCase):
         self.assertFalse(rejected["activate"])
         self.assertTrue(rejected["detector"].is_file())
         self.assertEqual(quick.latest_checkpoint(self.project), first["detector"].with_name("person_state.npz"))
-        self.assertEqual(self.validate.call_args.args[1], first["detector"])
+        # No selected model means built-in even if a successful run is on disk.
+        self.assertIsNone(self.validate.call_args.args[1])
         self.assertEqual(quick.run_quick(self.project)["status"], "unchanged")
         rejected["detector"].unlink()
         self.assertIsNotNone(quick.run_quick(self.project)["detector"])
+
+    def test_rollback_evaluates_and_resumes_the_selected_model(self):
+        self.confirmed()
+        first = quick.run_quick(self.project)["detector"]
+        newer = self.detector(self.project)
+        self.assertEqual(quick.latest_checkpoint(self.project), newer.with_name("person_state.npz"))
+        pending = quick.run_quick(self.project, self.clip(1))["pending"]
+        data.save_labels(self.project, pending[0], [])
+        quick.run_quick(self.project, weights=first)
+        self.assertEqual(self.detector.call_args.kwargs["initial"], first.with_name("person_state.npz"))
+        self.assertEqual(self.validate.call_args.args[1], first)
+
+    def test_tampered_candidate_is_not_promoted(self):
+        self.confirmed()
+
+        def mutate(model, *args):
+            model.write_bytes(b"changed")
+            return dict(activate=True, message="ok")
+
+        self.validate.side_effect = mutate
+        result = quick.run_quick(self.project)
+        self.assertFalse(result["activate"])
+        self.assertIn("候选模型已变更", result["message"])
+        self.assertIsNone(quick.latest_checkpoint(self.project))
 
     def test_failure_of_one_task_does_not_retrain_the_other(self):
         self.confirmed()
@@ -230,6 +255,12 @@ class ValidationTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.run = Path(tmp.name)
         self.model = self.run / "run" / "weights" / "best.onnx"
+        self.model.parent.mkdir(parents=True)
+        self.model.write_bytes(b"candidate")
+        baseline = self.run / "built-in.onnx"
+        baseline.write_bytes(b"built-in")
+        self.enterContext(patch.object(quick, "DEFAULT_MODEL", baseline))
+        (self.run / "config.json").write_text('{"include_unreviewed":false}')
         self.old, self.new = Mock(), Mock()
         self.get = self.enterContext(patch.object(quick, "get_detector", side_effect=[self.old, self.new]))
         for i in range(3):
@@ -240,7 +271,7 @@ class ValidationTests(unittest.TestCase):
         truth = self.run / "dataset" / "labels" / "val" / f"{i}.txt"
         image.parent.mkdir(parents=True, exist_ok=True)
         truth.parent.mkdir(parents=True, exist_ok=True)
-        image.write_bytes(cv2.imencode(".jpg", np.zeros((100, 100, 3), np.uint8))[1].tobytes())
+        image.write_bytes(cv2.imencode(".jpg", np.full((100, 100, 3), i, np.uint8))[1].tobytes())
         truth.write_text(label)
 
     def test_small_holdout_is_retained_but_not_activated(self):

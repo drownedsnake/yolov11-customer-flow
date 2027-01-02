@@ -1,4 +1,6 @@
 """Desktop actions for importing old reports and reviewing this run's event ledger."""
+from bisect import bisect_right
+from collections import deque
 import threading
 import tkinter as tk
 from datetime import datetime, timedelta
@@ -6,7 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tkinter import filedialog, messagebox, ttk
 
-from reporting import (DIRECTIONS, LABELS, SCREEN_LABELS, _date, _events, _label,
+from reporting import (DIRECTIONS, LABELS, MOVEMENT, SCREEN_LABELS, _date, _events, _screen_details,
                        _screen_mode, merge_legacy)
 from save_report import choose_workbook, workbook_path
 from storage import monthly_reports
@@ -165,6 +167,24 @@ def _preview(path, row, frame, point):
     return Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 
 
+def _unknown_ids(entries):
+    """Original event indexes, excluding removed records and unrelated movement flags."""
+    return [i for i, (_, _, label, keep, _) in enumerate(entries) if keep and label == "unknown"]
+
+
+def _next_unknown(groups, clip, after):
+    """Advance in recording order, wrapping at the end of the batch."""
+    here = groups[clip]
+    pos = bisect_right(here, after)
+    if pos < len(here):
+        return clip, here[pos]
+    for offset in range(1, len(groups)):
+        other = (clip + offset) % len(groups)
+        if groups[other]:
+            return other, groups[other][0]
+    return (clip, here[0]) if here and here[0] != after else None
+
+
 class _Review:
     def __init__(self, win, results, sources, save_review):
         self.win = win
@@ -175,13 +195,17 @@ class _Review:
         self.save_review, self.sources = save_review, sources
         self.draft = None
         self.pending = False
-        self.render_job = None
+        self.history = deque(maxlen=100)
+        self.unknown = [_unknown_ids(_events(row)) for row in self.available]
         self.selected = None
         self._layout()
         self.video.current(0)
         self.select_clip()
 
     def _layout(self):
+        from app_help import help_button
+        from local_app import FONT, MUTED, CREDIT
+
         win = self.win
         win.title("画面人数复核与补录" if self.screen_mode else "过线复核与补录")
         win.geometry(f"{min(1170, win.winfo_screenwidth()-50)}x{min(760, win.winfo_screenheight()-90)}")
@@ -190,39 +214,59 @@ class _Review:
         panel.pack(fill="both", expand=True)
         top = ttk.Frame(panel)
         top.pack(fill="x", pady=(0, 10))
-        ttk.Label(top, text="复核录像").pack(side="left")
+        ttk.Label(top, text="画面复核" if self.screen_mode else "过线复核",
+                  font=(FONT, -19, "bold")).pack(side="left")
         self.video = ttk.Combobox(top, state="readonly", values=[r["video"] for r in self.available])
         self.video.pack(side="left", fill="x", expand=True, padx=10)
         self.video.bind("<<ComboboxSelected>>", self.select_clip)
-        self.save_button = ttk.Button(top, text="另存复核表", command=self.save)
+        self.save_button = ttk.Button(top, text="另存复核表", style="Go.TButton", command=self.save)
         self.save_button.pack(side="right")
+        help_button(top, "复核与报表").pack(side="right", padx=(0, 10))
+        filters = ttk.Frame(panel)
+        filters.pack(fill="x", pady=(0, 10))
+        self.only_unknown = tk.BooleanVar(win)
+        ttk.Checkbutton(filters, text="只看未判定", variable=self.only_unknown,
+                        command=self.filter_changed).pack(side="left")
+        self.next_button = ttk.Button(filters, text="下一条未判定", command=self.next_unknown, width=0)
+        self.next_button.pack(side="left", padx=10)
+        self.tally = tk.StringVar(win)
+        ttk.Label(filters, textvariable=self.tally, foreground=MUTED).pack(side="left")
+        self.undo_button = ttk.Button(filters, text="撤销上一步", command=self.undo, width=0)
+        self.undo_button.pack(side="right")
         tools = ttk.Frame(panel)
         tools.pack(side="bottom", fill="x", pady=(10, 0))
         self.status = tk.StringVar(win)
-        ttk.Label(panel, textvariable=self.status, foreground="#476474", wraplength=800).pack(
-            side="bottom", anchor="w", pady=(8, 0))
-        for title, command in (("保存修改", self.apply), ("剔除 / 撤销", self.undo), ("按帧补录", self.add)):
-            ttk.Button(tools, text=title, command=command).pack(side="right", padx=3)
+        self.notice = tk.StringVar(win)
+        info = ttk.Frame(panel)
+        info.pack(side="bottom", fill="x", pady=(3, 0))
+        ttk.Label(info, text=CREDIT, foreground=MUTED, font=(FONT, -12)).pack(side="right")
+        ttk.Label(info, textvariable=self.notice, foreground=MUTED, wraplength=640).pack(side="left")
+        ttk.Label(panel, textvariable=self.status, wraplength=810).pack(side="bottom", anchor="w", pady=(8, 0))
+        self.apply_button = ttk.Button(tools, text="保存修改", command=self.apply, width=0)
+        self.apply_button.pack(side="right")
+        self.remove_button = ttk.Button(tools, text="剔除记录", command=self.remove, width=0)
+        self.remove_button.pack(side="right", padx=6)
+        ttk.Button(tools, text="按帧补录", command=self.add, width=0).pack(side="right")
         self.frame = tk.StringVar(win)
         ttk.Label(tools, text="帧号").pack(side="left")
         entry = ttk.Entry(tools, textvariable=self.frame, width=9)
         entry.pack(side="left", padx=4)
         entry.bind("<Return>", self.show_frame)
-        ttk.Button(tools, text="定位", command=self.show_frame).pack(side="left", padx=(0, 8))
+        ttk.Button(tools, text="定位", command=self.show_frame, width=0).pack(side="left", padx=(0, 8))
         self.direction = None
         if not self.screen_mode:
+            ttk.Label(tools, text="方向").pack(side="left")
             self.direction = ttk.Combobox(tools, values=list(DIRECTIONS.values()), width=7, state="readonly")
             self.direction.pack(side="left", padx=4)
+        ttk.Label(tools, text="外观").pack(side="left", padx=(6, 0))
         self.label = ttk.Combobox(tools, values=list(self.labels.values()), width=9, state="readonly")
         self.label.pack(side="left", padx=4)
         left = ttk.Frame(panel)
         left.pack(side="left", fill="y", padx=(0, 9))
         self.table = ttk.Treeview(left, columns=("frame", "track", "direction", "label", "status"),
                                   show="headings", height=10, selectmode="browse")
-        if self.screen_mode:
-            self.table.configure(displaycolumns=("frame", "track", "label", "status"))
         for col, title, width in zip(self.table["columns"], ("帧号", "轨迹", "方向", "外观", "状态"),
-                                     (77, 58, 60, 74, 70)):
+                                     (82, 60, 80, 76, 72)):
             self.table.heading(col, text=title)
             self.table.column(col, width=width, anchor="center", stretch=False)
         bar = ttk.Scrollbar(left, command=self.table.yview, orient="vertical")
@@ -230,49 +274,118 @@ class _Review:
         bar.pack(side="right", fill="y")
         self.table.pack(side="left", fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", self.select)
-        self.screen = tk.Label(panel, bg="#12232e", fg="#dbe7e9", width=1, height=1)
+        self.table.bind("<Return>", self.reset_fields)
+        self.table.bind("<Double-Button-1>", self.reset_fields)
+        self.screen = tk.Label(panel, bg="#1b1d21", fg="#e8eaed", width=1, height=1)
         self.screen.pack(fill="both", expand=True)
         self.screen.bind("<Configure>", self.rescale)
         self.image = None
 
     def select_clip(self, event=None):
-        self.row = self.available[self.video.current()]
+        if self._dirty():
+            self.video.current(self.clip)
+            self.notice.set("请先保存当前修改。双击原记录可放弃尚未保存的修改。")
+            return
+        self.clip = self.video.current()
+        self.row = self.available[self.clip]
         self.refresh()
 
-    def refresh(self, index=0):
+    def _dirty(self):
+        if self.selected is None:
+            return False
+        event, direction, label, _, _ = self.entries[self.selected]
+        return self.frame.get().strip() == str(event[3]) and (direction, label) != self._choices()
+
+    def filter_changed(self):
+        if self._dirty():
+            self.only_unknown.set(not self.only_unknown.get())
+            self.notice.set("当前分类或方向有变更，请先保存修改，再切换筛选。")
+            return
+        self.refresh(self.selected or 0)
+
+    def next_unknown(self):
+        if self._dirty():
+            self.notice.set("请先保存当前修改，再查看下一条未判定。")
+            return
+        target = _next_unknown(self.unknown, self.clip, self.selected if self.selected is not None else -1)
+        if target is None:
+            self.notice.set("只剩当前这一条未判定。" if any(self.unknown) else "整批录像没有未判定记录。")
+            return
+        self.clip, index = target
+        self.video.current(self.clip)
+        self.row = self.available[self.clip]
+        self.refresh(index)
+
+    def refresh(self, index=0, action=""):
         self.selected = None
         self.table.delete(*self.table.get_children())
         self.entries = list(_events(self.row))
-        valid = 0
+        # Keep full ledger indexes even when the table shows a subset.
+        self.unknown[self.clip] = _unknown_ids(self.entries)
+        total_unknown = sum(map(len, self.unknown))
+        self.next_button.state(["!disabled" if total_unknown else "disabled"])
+        self.undo_button.state(["!disabled" if self.history else "disabled"])
+        self.tally.set(f"本段未判定 {len(self.unknown[self.clip])}    /    全批 {total_unknown}    ·    "
+                       "未判定计入总人数，与行进方向分开统计。")
         counts = dict.fromkeys(self.labels, 0)
+        visible = []
         for i, (event, direction, label, keep, status) in enumerate(self.entries):
-            self.table.insert("", "end", iid=str(i), values=(event[3], event[2] or "—", DIRECTIONS.get(direction, ""),
-                                                          self.labels[label], status))
-            valid += int(keep)
             counts[label] += int(keep)
-        if self.screen_mode:
-            breakdown = "    ".join(f"{name} {counts[key]}" for key, name in self.labels.items())
-            self.status.set(f"本段计入 {valid} 人    ·    {breakdown}    ·    共 {self.row.get('decoded_frames', 0)} 帧\n"
-                            "绿色圆圈标出目标，橙线圈出有效区，红线圈出排除区。每条轨迹计一次，复核仅影响新表。")
-        else:
-            self.status.set(f"本段计入 {valid} 人次，共 {self.row.get('decoded_frames', 0)} 帧。"
-                            "选中事件后修改方向或分类。定位到漏计帧后可补录。复核仅影响新表。")
-        if self.entries:
-            chosen = str(min(index, len(self.entries)-1))
+            if self.only_unknown.get() and (not keep or label != "unknown"):
+                continue
+            visible.append(i)
+            heading = (MOVEMENT[_screen_details(event, label)[0]] if self.screen_mode else DIRECTIONS[direction])
+            self.table.insert("", "end", iid=str(i), values=(event[3], event[2] or "—", heading,
+                                                             self.labels[label], status))
+        breakdown = "    ".join(f"{name} {counts[key]}" for key, name in self.labels.items())
+        unit = "人" if self.screen_mode else "人次"
+        self.status.set(f"本段计入 {sum(counts.values())} {unit}    ·    {breakdown}    ·    "
+                        f"共 {self.row.get('decoded_frames', 0)} 帧    ·    筛选不影响导出范围")
+        self.notice.set(action or "选择记录修改外观，定位到漏计帧可补录。另存复核表后保留修改。")
+        self.apply_button.state(["!disabled" if visible else "disabled"])
+        self.remove_button.state(["!disabled" if visible else "disabled"])
+        if visible:
+            chosen = str(next((i for i in visible if i >= index), visible[0]))
             self.table.selection_set(chosen)
+            self.table.focus(chosen)
             self.table.see(chosen)
+            self.select()
         else:
             if self.direction is not None:
                 self.direction.current(0)
             self.label.set(self.labels["unknown"])
             self.frame.set("1")
-            self.show_frame()
+            if self.only_unknown.get():
+                self.notice.set(action + ("本段无未判定，点“下一条未判定”切换录像。" if total_unknown
+                                          else "整批录像没有未判定记录，可取消筛选查看全部。"))
+            elif not action:
+                self.notice.set("本段暂无记录，输入帧号后可定位并补录。")
+            if self.row.get("decoded_frames", 0):
+                self.show_frame()
+            else:
+                self.request = None
+                self.image = None
+                self.screen.configure(image="", text="本段没有可定位的画面。")
 
     def select(self, event=None):
-        if not self.table.selection():
+        current = self.table.selection()
+        if not current or self.selected == int(current[0]):
             return
-        self.selected = int(self.table.selection()[0])
-        entry, direction, label, _, _ = self.entries[self.selected]
+        if self._dirty():
+            self.table.selection_set(str(self.selected))
+            self.table.focus(str(self.selected))
+            self.notice.set("请先保存当前修改。双击原记录可放弃尚未保存的修改。")
+            return
+        self.selected = int(current[0])
+        self.reset_fields()
+
+    def reset_fields(self, event=None):
+        if self.selected is None:
+            return
+        if event is not None and event.num == 1 and self.table.identify_row(event.y) != str(self.selected):
+            return
+        entry, direction, label, keep, _ = self.entries[self.selected]
+        self.remove_button.configure(text="剔除记录" if keep else "恢复计入")
         if self.direction is not None:
             self.direction.set(DIRECTIONS[direction])
         self.label.set(self.labels[label])
@@ -320,6 +433,8 @@ class _Review:
                 self.win.after(65, poll)
                 return
             self.pending = False
+            if self.request is None:
+                return
             if request is not self.request:
                 self._start_render()
             elif isinstance(value, str):
@@ -344,42 +459,85 @@ class _Review:
         direction = "screen" if self.screen_mode else list(DIRECTIONS)[self.direction.current()]
         return direction, list(self.labels)[self.label.current()]
 
-    def apply(self):
+    def _record(self, index, operation, old):
+        self.history.append((self.clip, index, operation, old))
+
+    def _selected_frame(self):
         if self.selected is None:
-            return
+            self.notice.set("请先选中一条记录，漏计的行人可按帧补录。")
+            return None
         frame = self._frame_number()
+        if frame is None:
+            return None
         if frame != self.entries[self.selected][0][3]:
-            messagebox.showwarning("帧号已变更", "保存修改仅更改选中事件。新帧请使用补录。", parent=self.win)
+            self.notice.set("帧号已变更。双击选中记录可回到原帧，或点“按帧补录”添加新记录。")
+            return None
+        return frame
+
+    def apply(self):
+        frame = self._selected_frame()
+        if frame is None:
             return
         direction, label = self._choices()
-        n = self.selected - len(self.row["events"])
+        i = self.selected
+        n = i - len(self.row["events"])
         if n < 0:
-            self.row["edits"][self.selected] = (direction, label, True)
+            self._record(i, "edit", self.row["edits"].get(i))
+            self.row["edits"][i] = (direction, label, True)
         else:
+            self._record(i, "replace", self.row["additions"][n])
             self.row["additions"][n] = _manual(self.row, frame, direction, label)
-        self.refresh(self.selected)
+        self.refresh(i, f"第 {frame} 帧已保存为“{self.labels[label]}”。")
+
+    def remove(self):
+        frame = self._selected_frame()
+        if frame is None:
+            return
+        i = self.selected
+        n = i - len(self.row["events"])
+        _, direction, label, keep, _ = self.entries[i]
+        if n >= 0:
+            self._record(i, "remove", self.row["additions"].pop(n))
+        else:
+            self._record(i, "edit", self.row["edits"].get(i))
+            self.row["edits"][i] = (direction, label, not keep)
+        self.refresh(i, f"第 {frame} 帧的记录已{'剔除' if keep else '恢复计入'}。")
 
     def undo(self):
-        i = self.selected
-        if i is None:
+        if not self.history:
+            self.notice.set("没有可撤销的修改。")
             return
+        self.clip, i, operation, old = self.history.pop()
+        self.video.current(self.clip)
+        self.row = self.available[self.clip]
         n = i - len(self.row["events"])
-        if n >= 0:
+        if operation == "edit":
+            if old is None:
+                self.row["edits"].pop(i)
+            else:
+                self.row["edits"][i] = old
+        elif operation == "add":
             self.row["additions"].pop(n)
-        elif i in self.row["edits"]:
-            self.row["edits"].pop(i)
+        elif operation == "remove":
+            self.row["additions"].insert(n, old)
         else:
-            entry = self.row["events"][i]
-            self.row["edits"][i] = (entry[1], _label(entry), False)
-        self.refresh(i)
+            self.row["additions"][n] = old
+        self.refresh(i, "已撤销上一步修改。")
 
     def add(self):
         frame = self._frame_number()
         if frame is not None:
-            self.row["additions"].append(_manual(self.row, frame, *self._choices()))
-            self.refresh(len(self.entries))
+            direction, label = self._choices()
+            i = len(self.entries)
+            self.row["additions"].append(_manual(self.row, frame, direction, label))
+            self._record(i, "add", None)
+            hint = "取消筛选可查看。" if self.only_unknown.get() and label != "unknown" else ""
+            self.refresh(i, f"已在第 {frame} 帧补录“{self.labels[label]}”。{hint}")
 
     def save(self):
+        if self._dirty():
+            self.notice.set("请先保存当前修改，再另存复核表。")
+            return
         self.draft = self.save_review(self.win, _snapshot(self.rows), self.draft)
 
 

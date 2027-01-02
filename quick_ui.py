@@ -3,7 +3,7 @@ from pathlib import Path
 from queue import Empty
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from local_app import FONT, MUTED
 from storage import ensure_project, training_project
@@ -42,30 +42,41 @@ class QuickTraining(Training):
         self.log(f"本批 {self.video_count} 段。自动合并历史样本，仅使用已确认的标注训练。")
 
     def settings(self, window):
-        panel = ttk.Frame(window, width=260)
-        panel.pack(side="right", fill="y", padx=(0, 16), pady=(0, 14))
-        panel.pack_propagate(False)
+        panel = self.sidebar(window)
         self.action = ttk.Button(panel, style="Go.TButton", command=self.toggle)
         self.action.pack(side="bottom", fill="x")
-        self.device_status = tk.StringVar(window, value="训练时自动选择 NVIDIA 或 CPU")
-        ttk.Label(panel, textvariable=self.device_status, foreground=MUTED, wraplength=246).pack(
-            side="bottom", anchor="w", pady=9)
+        self.device_status = tk.StringVar(window, value="训练时优先使用 NVIDIA 显卡，其次使用 CPU")
+        ttk.Label(panel, textvariable=self.device_status, foreground=MUTED, wraplength=284,
+                  font=(FONT, -13)).pack(side="bottom", anchor="w", pady=8)
         self.phase = tk.StringVar(window, value="准备样本")
         self.summary = tk.StringVar(window)
         self.tag_status = tk.StringVar(window)
-        ttk.Label(panel, textvariable=self.phase, font=(FONT, -19, "bold"), foreground="#076451",
-                  wraplength=248).pack(anchor="w", pady=(4, 10))
-        ttk.Label(panel, textvariable=self.summary, wraplength=245, justify="left").pack(anchor="w")
-        ttk.Label(panel, textvariable=self.tag_status, wraplength=245, foreground="#076451").pack(
-            anchor="w", pady=(5, 10))
-        ttk.Separator(panel).pack(fill="x", pady=6)
-        for line in ("先检查框。漏人用左键拖框，误框用右键删除。",
-                     "建议正确可点“采纳并确认”。不确定的保留未判定，用“确认本帧”保存。",
-                     "确认完本批自动训练。也可随时用已确认样本开始训练，其他帧留到下次。",
-                     "行人检测至少 4 帧。男女分类至少各 4 张不同的有效行人图。"):
-            ttk.Label(panel, text=line, wraplength=242, foreground=MUTED, justify="left").pack(
-                anchor="w", pady=6)
-        self.button(panel, "补充已分类照片", self.manage_attributes).pack(fill="x", pady=6)
+        ttk.Label(panel, textvariable=self.phase, font=(FONT, -19, "bold"), wraplength=284).pack(
+            anchor="w", pady=(2, 8))
+        ttk.Label(panel, textvariable=self.summary, wraplength=284).pack(anchor="w")
+        ttk.Label(panel, textvariable=self.tag_status, wraplength=284, foreground=MUTED).pack(
+            anchor="w", pady=(3, 6))
+        ttk.Separator(panel).pack(fill="x", pady=(4, 6))
+        for heading, detail in (
+            ("1   检查行人框", "左键拖框补人，右键删掉误框。单击选人，按 1 标男、2 标女、3 标未判定。"),
+            ("2   确认这一帧", "建议都正确时点“采纳并确认”。想保留未判定时，直接点“确认本帧”。"),
+            ("3   验证模型", "确认完本批即训练。可提前使用已确认样本。行人检测需 4 帧，分类需男女各 4 张。"),
+        ):
+            ttk.Label(panel, text=heading, font=(FONT, -14, "bold")).pack(anchor="w", pady=(4, 2))
+            ttk.Label(panel, text=detail, wraplength=284, foreground=MUTED, font=(FONT, -13)).pack(
+                anchor="w", pady=(0, 4))
+        row = ttk.Frame(panel)
+        row.pack(fill="x", pady=7)
+        self.button(row, "选择录像", self.add_videos, width=0).pack(side="left", fill="x", expand=True)
+        self.button(row, "补充已分类照片", self.manage_attributes, width=0).pack(
+            side="left", fill="x", expand=True, padx=(6, 0))
+
+    def add_videos(self):
+        videos = filedialog.askopenfilenames(parent=self.win, title="选择用于一键训练的录像",
+                    filetypes=[("视频", "*.mp4 *.mkv *.mov *.avi *.m4v *.wmv *.webm *.mpg *.mpeg *.ts"),
+                               ("所有文件", "*.*")])
+        if videos and self.may_leave():
+            self.begin(videos)
 
     def refresh(self):
         super().refresh()
@@ -87,8 +98,6 @@ class QuickTraining(Training):
         pending = key in self.pending
         if not self.save():
             return
-        self.pending.discard(key)
-        self.refresh()
         if pending and not self.pending:
             self.begin()
         elif self.pending:
@@ -135,6 +144,7 @@ class QuickTraining(Training):
         self.stop = threading.Event()
         self.drag = None
         self.phase.set("抽帧与预标注" if videos else "合并样本与训练")
+        self.device_status.set("训练时优先使用 NVIDIA 显卡，其次使用 CPU")
         self.refresh()
         self.draw()
 
@@ -180,6 +190,7 @@ class QuickTraining(Training):
                 self.phase.set("已停止" if key == "stopped" else "请检查训练数据")
                 self.log(value)
                 self.refresh()
+                self.draw()
                 if key == "error":
                     messagebox.showerror("训练未完成", value, parent=self.win)
             return
@@ -198,11 +209,15 @@ class QuickTraining(Training):
         self.phase.set(phase.get(info["status"], "处理完成"))
         if not self.samples and not info["male"] and not info["female"] and not info["errors"]:
             self.phase.set("等待导入样本")
-            self.log("可点上方“合入往期项目”读取原标注和分类照片，或返回工作台勾选录像后点“一键训练”。")
+            self.log("点右侧“选择录像”开始抽帧，或点“合入往期项目”读取原标注和分类照片。")
+        if info.get("detector") and info.get("validation") and not info.get("activate"):
+            self.phase.set("已保留原行人模型")
+            self.log(info["validation"].get("message", "候选模型未通过验证。"))
         if info.get("detector") and info.get("activate") and not self.stop.is_set():
             try:
                 self.on_ready(str(info["detector"]))
                 self.weights = str(info["detector"])
+                self.phase.set("已启用新行人模型")
                 self.log("已通过验证并启用新行人模型。")
             except Exception as exc:
                 messagebox.showerror("模型已保存，启用失败", str(exc), parent=self.win)

@@ -91,7 +91,7 @@ class AppearanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             attr._split(labels[:-1], ["same"]*7)
 
-    def test_resume_prefers_latest_verified_model_then_base(self):
+    def test_resume_uses_active_version_instead_of_latest_candidate(self):
         models = []
         for name in ("01", "02", "03", "04"):
             run = self.project / "attribute_runs" / name
@@ -107,7 +107,9 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(attr.versions(self.project), [models[1], models[0]])
         # Stop as soon as the trainer asks for the initial weights.
         with patch.object(attr, "_features"), patch.object(attr, "_heads", side_effect=InterruptedError) as heads:
-            for project, expected in [(self.project, models[1]), (self.root / "new", attr.BASE)]:
+            for project, expected in [(self.project, attr.BASE), (self.project, models[0]), (self.root / "new", attr.BASE)]:
+                with patch.object(attr, "get_classifier"):
+                    attr._set_active(expected if expected != attr.BASE else None)
                 with self.assertRaises(InterruptedError):
                     attr.train_attributes(project)
                 heads.assert_called_with(expected)

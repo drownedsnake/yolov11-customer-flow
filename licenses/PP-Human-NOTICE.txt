@@ -16,3 +16,8 @@ Female outputs (indices 23, 24, 25, 22). The model has independent sigmoid
 scores, not calibrated probabilities. Orientation refers to the displayed
 body in the image, not the direction of travel. No original training images
 are bundled.
+
+The Flow26 balanced appearance variant converts the Female logit to
+a male score by negation and retrains the last layer using the
+PA-100K subset documented in PA100K.txt. See prepare_alternates.py
+and windows/train_balanced.py.

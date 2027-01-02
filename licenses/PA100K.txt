@@ -1,0 +1,33 @@
+PA-100K data attribution and model notes · Flow26 2.4.0
+
+Xihui Liu, Haiyu Zhao, Maoqing Tian, Lu Sheng, Jing Shao, Junjie Yan and
+Xiaogang Wang. HydraPlus-Net: Attentive Deep Features for Pedestrian
+Analysis, ICCV 2017. PA-100K is credited to the original authors.
+https://github.com/xh-liu/HydraPlus-Net#pa-100k-dataset
+CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/
+Mirror revision used by windows/sample_pa100k.py
+https://huggingface.co/datasets/tuandunghcmut/PA-100K/tree/a06cc5e8fddd6a45c03b48cb8074fc852692d24e/data
+
+Flow26 selected the 18-60 annotation, one view per crop, and balanced both
+labels across front, side and back views. Female=1 maps to the female
+annotation. The exported classifier outputs the male score. Original JPEGs
+were decoded and preprocessed locally. Resized pixel duplicates were removed.
+The project distributes the resulting classifier parameters, not the images.
+Backbone attribution and Apache 2.0 terms are in PP-Human-NOTICE.txt.
+The original authors do not endorse this adaptation.
+
+For each label the training subset contained 400 images, validation 100,
+and testing another 100. Only the last classification layer was fitted.
+At confidence 0.70, the new classifier's correct / wrong / uncertain counts
+were 98 / 1 / 1 (male) and 92 / 4 / 4 (female) on those single images.
+Results compare with annotations. They do not establish a person's gender.
+The upstream model may have seen PA-100K. These splits hold out test images
+from this fine-tuning only. Results cannot predict field video accuracy.
+
+Preset selection compared against the shipped 2.3.3 single-crop Intel
+classifier. On 100 validation examples per class, correct male / female
+counts were 58 / 61 for Intel, 91 / 98 for the unmodified PP-Human head
+and 95 / 94 for the balanced head. Compared with the unmodified PP-Human
+head, four more female examples remained unclassified. This preset trades
+off class recalls. The software's automatic promotion rule for subsequent
+local training is separate and compares with the selected active model.

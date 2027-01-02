@@ -15,13 +15,19 @@ from prepare_attributes import BASE
 from storage import settings_dir
 
 ACTIVE = settings_dir() / "active-attributes.json"
+EXTRA = BASE.with_name("person-attributes-0238.onnx")
+BALANCED = BASE.with_name("attributes-balanced.onnx")
 TAGS = ("male", "female")
 NAMES = {"male": "男", "female": "女", "unknown": "未判定"}
 
 
 def active_model():
     try:
-        p = Path(json.loads(ACTIVE.read_text(encoding="utf8"))["file"])
+        state = json.loads(ACTIVE.read_text(encoding="utf8"))
+        if not isinstance(state, dict):
+            return None
+        builtins = {"balanced": BALANCED, "0238": EXTRA}
+        p = builtins[state["builtin"]] if "builtin" in state else Path(state["file"])
         if p.is_absolute() and p.is_file() and p.suffix.lower() == ".onnx":
             return p
     except (OSError, ValueError, TypeError, KeyError):
@@ -37,7 +43,8 @@ def _set_active(path):
     else:
         path = Path(path).resolve()
         get_classifier(path)
-        _json(ACTIVE, {"file": str(path)})
+        builtins = {BALANCED: "balanced", EXTRA: "0238"}
+        _json(ACTIVE, {"builtin": builtins[path]} if path in builtins else {"file": str(path)})
 
 
 def _json(p, content):
@@ -65,27 +72,30 @@ class Appearance:
         self.path = path
         self.session = ort.InferenceSession(str(path), sess_options=opt, providers=["CPUExecutionProvider"])
         meta = self.session.get_modelmeta().custom_metadata_map
-        if (meta.get("format") != "flow26-appearance-1" or self.session.get_inputs()[0].name != "bgr"
+        self.pp = meta.get("backbone") == "pphuman-1280"
+        if (meta.get("format") != "flow26-appearance-1" or self.session.get_inputs()[0].name != ("rgb" if self.pp else "bgr")
                 or [x.name for x in self.session.get_outputs()] != ["male", "features"]):
             raise ValueError("需要 Flow26 男女分类模型，请勿在此处选择行人检测模型。")
 
     def run(self, crops, output="male"):
+        if getattr(self, "pp", False):
+            from orientation import preprocess
+            return self.session.run([output], {"rgb": preprocess(crops)})[0]
         data = np.stack([cv2.resize(c, (80, 160), interpolation=cv2.INTER_LINEAR) for c in crops])
         x = np.ascontiguousarray(data.transpose(0, 3, 1, 2), dtype=np.float32)
         return self.session.run([output], {"bgr": x})[0]
 
     def predict(self, crops):
         result = [("unknown", 0.0)] * len(crops)
-        valid = [i for i, c in enumerate(crops) if c is not None and c.ndim == 3 and c.shape[2] == 3
-                 and c.shape[0] >= 72 and c.shape[1] >= 32 and 1.10 < c.shape[0]/c.shape[1] < 5.0]
+        quality = [crop_quality(c, getattr(self, "pp", False)) for c in crops]
+        valid = [i for i, q in enumerate(quality) if q]
         for j in range(0, len(valid), 24):
             ids = valid[j:j+24]
             scores = self.run([crops[i] for i in ids]).ravel()
             for i, p in zip(ids, scores):
-                if np.isfinite(p) and 0 <= p <= 1:
-                    quality = min(1., crops[i].shape[1]/80)
+                if np.isfinite(p) and 0 <= p <= 1 and p != .5:
                     # Attenuate small, far-away crops instead of forcing a binary label.
-                    confidence = .5 + abs(float(p) - .5) * quality
+                    confidence = .5 + abs(float(p) - .5) * quality[i]
                     result[i] = ("male" if p >= .5 else "female", confidence)
         return result
 
@@ -98,7 +108,7 @@ def _classifier(path, stamp):
 def get_classifier(path=None):
     p = Path(path or active_model() or BASE).resolve()
     if not p.is_file():
-        raise FileNotFoundError("缺少男女分类权重，请使用 Flow26 2.0 完整包，或关闭男女统计。")
+        raise FileNotFoundError("缺少男女分类权重，请重新安装 Flow26，或关闭男女统计。")
     return _classifier(p, p.stat().st_mtime_ns)
 
 
@@ -122,13 +132,21 @@ def versions(project):
 
 def _heads(path):
     import onnx
-    m = onnx.load(str(path), load_external_data=False)
+    try:
+        m = onnx.load(str(path), load_external_data=False)
+    except Exception as exc:
+        raise ValueError("文件损坏或不是 ONNX。新训练请到“训练样本”添加照片或标注录像。") from exc
+    meta = {p.key: p.value for p in m.metadata_props}
+    if meta.get("task") == "detect" or Path(path).name.lower() in ("best.onnx", "flow26n-person.onnx", "yolo26s.onnx") and meta.get("format") != "flow26-appearance-1":
+        raise ValueError("这是行人检测权重，请在“模型与机位”中打开。男女分类训练请到“训练样本”添加照片或标注录像。")
+    if meta.get("format") != "flow26-appearance-1":
+        raise ValueError("无法作为分类模型导入。请从原项目 attribute_runs 下选择 attributes.onnx。要补充训练数据，请点“合入往期项目”或“选照片”。")
     keys = {"male_weight", "male_bias"}
     if any(a.external_data or a.data_location == onnx.TensorProto.EXTERNAL
            for a in m.graph.initializer if a.name in keys):
         raise ValueError("请选择包含完整权重的单文件 ONNX。")
     vals = {a.name: onnx.numpy_helper.to_array(a).copy() for a in m.graph.initializer if a.name in keys}
-    if set(vals) != keys or vals["male_weight"].shape != (1, 256, 1, 1) or vals["male_bias"].shape != (1,):
+    if set(vals) != keys or vals["male_weight"].shape not in ((1, 256, 1, 1), (1, 2048, 1, 1), (1, 1280, 1, 1)) or vals["male_bias"].shape != (1,):
         raise ValueError("属性模型不兼容。请选择本软件导出的 attributes.onnx。")
     if any(not np.isfinite(v).all() for v in vals.values()):
         raise ValueError("属性权重中包含无效数值。")
@@ -137,7 +155,12 @@ def _heads(path):
 
 def _export(path, head):
     import onnx
-    model = onnx.load(str(BASE))
+    channels = head["male_weight"].shape[1]
+    if channels == 1280:
+        from prepare_alternates import pp_classifier
+        model = pp_classifier()
+    else:
+        model = onnx.load(str(EXTRA if channels == 2048 else BASE))
     for param in model.graph.initializer:
         if param.name in head:
             param.CopyFrom(onnx.numpy_helper.from_array(np.asarray(head[param.name], np.float32), param.name))
@@ -147,9 +170,10 @@ def _export(path, head):
 
 def import_model(project, path):
     """Only copy the two known tensors into the trusted base graph."""
+    head = _heads(path)
     r = _run_folder(project)
     p = r / "attributes.onnx"
-    _export(p, _heads(path))
+    _export(p, head)
     get_classifier(p)
     _json(r / "verified.json", dict(sha256=_digest(p), source=str(path), imported=True))
     _set_active(p)
@@ -177,13 +201,18 @@ def import_photos(project, folder, label, stop=None, progress=None):
         raise ValueError("目标目录不能是链接。")
     dest.mkdir(parents=True, exist_ok=True)
     n = dup = invalid = 0
-    for file in Path(folder).rglob("*"):
+    if isinstance(folder, (tuple, list)):
+        files = map(Path, folder)
+    else:
+        folder = Path(folder)
+        files = [folder] if folder.is_file() else folder.rglob("*")
+    for file in files:
         _cancel(stop)
         if root in file.resolve().parents or not file.is_file() or file.suffix.lower() not in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}:
             continue
         try:
             image = decode(file)
-            if image is None or min(image.shape[:2]) < 16:
+            if not usable_crop(image):
                 invalid += 1
                 continue
             data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
@@ -203,9 +232,59 @@ def import_photos(project, folder, label, stop=None, progress=None):
     return n, dup, invalid
 
 
-def _crops(project):
+def usable_crop(crop):
+    return (isinstance(crop, np.ndarray) and crop.ndim == 3 and crop.shape[2] == 3
+            and crop.shape[0] >= 32 and crop.shape[1] >= 16)
+
+
+def crop_quality(crop, pp=False):
+    if not usable_crop(crop):
+        return 0.
+    h, w = crop.shape[:2]
+    if pp:
+        return min(1., w/48) if h >= 36 and .9 <= h/w <= 6 else 0.
+    return min(1., w/80) if h >= 72 and w >= 32 and 1.10 < h/w < 5.0 else 0.
+
+
+def sample_inventory(project, stop=None):
+    """Count exactly the same resized, labelled pixels as the feature extractor."""
     from video_dataset import list_samples
-    for row in list_samples(project):
+    stats = dict.fromkeys(("male", "female", "photo_male", "photo_female", "video_male", "video_female",
+                           "small", "invalid", "unknown", "duplicates", "pending", "conflicts"), 0)
+    seen = {}
+    rows = list_samples(project)
+    for row in rows:
+        if not row["reviewed"]:
+            stats["pending"] += 1
+        else:
+            stats["unknown"] += sum(tag not in TAGS for tag in row["attributes"])
+    for crop, tag, group in _crops(project, rows=rows, stop=stop):
+        _cancel(stop)
+        if not usable_crop(crop):
+            stats["invalid" if crop is None or not crop.size else "small"] += 1
+            continue
+        key = hashlib.sha256(cv2.resize(crop, (80, 160)).tobytes()).digest()
+        origin = "photo_" if group.startswith("photo-") else "video_"
+        if key in seen:
+            previous = seen[key]
+            if previous and previous[1] != tag:
+                stats[previous[0]+previous[1]] -= 1
+                stats[previous[1]] -= 1
+                stats["conflicts"] += 1
+                seen[key] = None
+            else:
+                stats["duplicates"] += 1
+            continue
+        seen[key] = (origin, tag)
+        stats[tag] += 1
+        stats[origin+tag] += 1
+    return stats
+
+
+def _crops(project, rows=None, stop=None):
+    from video_dataset import list_samples
+    for row in list_samples(project) if rows is None else rows:
+        _cancel(stop)
         if not row["reviewed"]:
             continue
         tags = row.get("attributes") or []
@@ -220,7 +299,12 @@ def _crops(project):
                 yield image[y:y2, x:x2], tag, row["id"].split("_")[0]
     for tag in TAGS:
         for p in sorted((Path(project) / "attribute_photos" / tag).glob("*.jpg")):
-            yield decode(p), tag, "photo-" + p.stem
+            _cancel(stop)
+            try:
+                item = decode(p) if p.resolve() == p else None
+            except (OSError, cv2.error):
+                item = None
+            yield item, tag, "photo-" + p.stem
 
 
 def _split(labels, groups):
@@ -250,7 +334,8 @@ def _split(labels, groups):
 
 
 def _features(project, run, stop, report):
-    base = get_classifier(BASE)
+    base = get_classifier(active_model() or BASE)
+    quality = []
     seen, labels, groups, pending = {}, [], [], []
     ignored = 0
     with (run / "features.f32").open("wb") as out:
@@ -262,7 +347,7 @@ def _features(project, run, stop, report):
             pending.clear()
         for crop, label, group in _crops(project):
             _cancel(stop)
-            if crop is None or crop.shape[0] < 32 or crop.shape[1] < 16:
+            if not usable_crop(crop):
                 ignored += 1
                 continue
             resized = cv2.resize(crop, (80, 160))
@@ -273,16 +358,17 @@ def _features(project, run, stop, report):
                 ignored += 1
                 continue
             seen[key] = label
+            quality.append(crop_quality(crop, getattr(base, "pp", False) is True))
             labels.append(int(label == "male"))
             groups.append(group)
-            pending.append(resized)
+            pending.append(crop if getattr(base, "pp", False) is True else resized)
             if len(pending) >= 24:
                 flush()
                 report(f"已提取 {len(labels)} 个已确认样本的特征…")
         if pending:
             flush()
     train, val, grouped = _split(labels, groups)
-    np.savez(run / "split.npz", y=np.asarray(labels, np.float32), train=train, val=val)
+    np.savez(run / "split.npz", y=np.asarray(labels, np.float32), train=train, val=val, quality=np.array(quality))
     report(f"男女模型 · 训练 {len(train)}，验证 {len(val)}，去重或尺寸过小跳过 {ignored}")
     if not grouped:
         report("视频来源不足，改按不同裁剪图划分，验证可能偏乐观。")
@@ -296,10 +382,12 @@ def train_attributes(project, progress=None, stop=None, epochs=20, **kwargs):
     report = progress or (lambda s: None)
     try:
         _cancel(stop)
+        prev = active_model() or BASE
         meta = _features(project, run, stop, report)
-        prev = next(iter(versions(project)), BASE)
+        if prev != (active_model() or BASE):
+            raise ValueError("当前分类模型已变更，请重新开始训练。")
         np.savez(run / "initial.npz", **_heads(prev))
-        report(f"从 {prev.parent.name} 继续训练，回放本项目已确认的历史样本。")
+        report(f"从 {prev.name} 继续训练，回放本项目已确认的历史样本。")
         binary = Path(sys.executable)
         if binary.name.lower() == "pythonw.exe":
             binary = binary.with_name("python.exe")
@@ -309,7 +397,7 @@ def train_attributes(project, progress=None, stop=None, epochs=20, **kwargs):
         hw = _select_device("auto", binary, run, env, report, stop)
         for attempt in range(2):
             _cancel(stop)
-            _json(run / "options.json", dict(device=hw["device"], epochs=max(1, min(int(epochs), 200))))
+            _json(run / "options.json", dict(device=hw["device"], grouped=meta["grouped"], epochs=max(1, min(int(epochs), 200))))
             log = run / (hw["device"] + ".log")
             code = _run_child(binary, "attribute_worker.py", run, run,
                               dict(env, CUDA_VISIBLE_DEVICES=hw.get("visible", "-1")), log, stop, report)
@@ -326,8 +414,9 @@ def train_attributes(project, progress=None, stop=None, epochs=20, **kwargs):
             _export(output, dict(f))
         with np.load(run / "split.npz") as f:
             first = int(f["val"][0])
-        features = np.memmap(run / "features.f32", mode="r", dtype=np.float32).reshape(-1, 256, 10, 5)
         with np.load(run / "best.npz") as f:
+            shape = (256, 10, 5) if f["male_weight"].shape[1] == 256 else (f["male_weight"].shape[1], 1, 1)
+            features = np.memmap(run / "features.f32", mode="r", dtype=np.float32).reshape(-1, *shape)
             score = np.max((features[first] * f["male_weight"][0]).sum(0)) + f["male_bias"][0]
         del features
         if not np.isfinite(score) or abs(float(score)-scores["first_score"]) > 0.002:
@@ -336,12 +425,12 @@ def train_attributes(project, progress=None, stop=None, epochs=20, **kwargs):
         if not np.isfinite(attr.run([np.zeros((160, 80, 3), np.uint8)])).all():
             raise ValueError("导出检查未通过。")
         _cancel(stop)
+        if prev != (active_model() or BASE):
+            scores.update(improved=False, reason="训练期间模型已变更，未覆盖当前选择。")
         _json(run / "verified.json", dict(meta, **scores, device=hw, source=str(prev), sha256=_digest(output)))
         if scores["improved"]:
             _set_active(output)
-            report("已启用新版本。验证结果只适用于本次样本。")
-        else:
-            report("验证集损失没有改善，继续使用原权重。")
+        report(scores["reason"])
         return output
     finally:
         for name in ("features.f32", "split.npz", "initial.npz", "best.npz"):

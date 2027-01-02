@@ -10,6 +10,8 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
+from collections import deque
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from queue import Empty, Queue
@@ -21,12 +23,13 @@ from ort_local import ort
 import storage
 
 
-CREDIT = "copy@drownedsnake"
+CREDIT = "copyright@drownedsnake"
 ICON = Path(__file__).resolve().parent / "windows" / "Flow26.ico"
 QUESTION_URL = "https://github.com/drownedsnake/yolov11-customer-flow/issues/new?labels=question"
-INK, MUTED, PAPER = "#152338", "#52647a", "#f2f5f9"
+INK, MUTED, PAPER = "#17191c", "#626974", "#ffffff"
+LINE, SOFT, HOVER = "#e2e4e8", "#f3f4f6", "#e7e9ed"
 GREEN, ORANGE = "#5cf0be", "#ffc179"
-FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "sans-serif"
+FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "Noto Sans CJK SC"
 
 
 ACTIVE_MODEL = storage.settings_dir() / "active.json"
@@ -35,11 +38,31 @@ ACTIVE_MODEL = storage.settings_dir() / "active.json"
 def remember_model(path):
     if ACTIVE_MODEL.resolve() != ACTIVE_MODEL:
         raise ValueError("行人模型设置不能保存到链接目录。")
-    if path is None:
-        ACTIVE_MODEL.unlink(missing_ok=True)
-        return
+    from training_state import digest
     ACTIVE_MODEL.parent.mkdir(parents=True, exist_ok=True)
-    _save_json(ACTIVE_MODEL, {"model": str(Path(path).resolve())})
+    current = last_model()
+    chosen = str(Path(path).resolve()) if path else None
+    if current != chosen or (not chosen and ACTIVE_MODEL.exists()):
+        _save_json(ACTIVE_MODEL, {
+            "model": chosen, "sha256": digest(chosen) if chosen else None,
+            "previous": current, "previous_sha256": digest(current) if current else None,
+        })
+
+
+def previous_model():
+    """Return whether a known-good previous choice exists. None means the bundled n model."""
+    from training_state import digest
+    try:
+        config = json.loads(ACTIVE_MODEL.read_text(encoding="utf-8"))
+        value = config["previous"]
+        if value is None:
+            return (config.get("model") is not None), None
+        p = Path(value)
+        if p.is_absolute() and p.suffix.lower() == ".onnx" and p.is_file() and digest(p) == config["previous_sha256"]:
+            return True, str(p)
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return False, None
 
 
 def _save_json(path, value):
@@ -54,7 +77,11 @@ def _save_json(path, value):
 
 def last_model():
     try:
-        path = Path(json.loads(ACTIVE_MODEL.read_text(encoding="utf-8"))["model"])
+        from training_state import digest
+        state = json.loads(ACTIVE_MODEL.read_text(encoding="utf-8"))
+        path = Path(state["model"])
+        if state.get("sha256") and digest(path) != state["sha256"]:
+            return None
         if path.is_absolute() and path.suffix.lower() == ".onnx" and path.is_file():
             return str(path)
     except (OSError, ValueError, TypeError, KeyError):
@@ -81,7 +108,7 @@ def read_first(path):
 
 
 from batch_flow import list_videos, run_batch, worker_count
-from crossing import validate_gate
+from crossing import _contains, _edges, validate_gate
 from save_report import ReportDraft, SaveDialog
 from presence import empty_motion
 
@@ -109,6 +136,75 @@ def rescale(points, source, target):
         return []
     return [(round(x * (target[0]-1) / (source[0]-1)), round(y * (target[1]-1) / (source[1]-1)))
             for x, y in points]
+
+
+def view_points(points, source, rect):
+    x, y, w, h = rect
+    return [(x+a, y+b) for a, b in rescale(points, source, (w, h))]
+
+
+def hit_test(points, mouse, closed):
+    """Prefer handles even on a corner. Distances are in display pixels."""
+    if not points:
+        return None
+    vertex = min(range(len(points)), key=lambda i: math.dist(mouse, points[i]))
+    if math.dist(mouse, points[vertex]) <= 9:
+        return vertex
+    edges = _edges(tuple(points), closed and len(points) >= 3)
+    if closed and len(points) >= 3 and _contains(edges, mouse):
+        return "move"
+    x, y = mouse
+    for (ax, ay), (bx, by) in edges:
+        dx, dy = bx - ax, by - ay
+        t = ((x-ax)*dx + (y-ay)*dy) / max(1, dx*dx + dy*dy)
+        if 0 <= t <= 1 and math.hypot(x-ax-t*dx, y-ay-t*dy) <= 5:
+            return "move"
+    return None
+
+
+@dataclass
+class Drag:
+    """A preview stays separate from the committed geometry until release."""
+    origin: tuple
+    target: int | str | None
+    points: list
+    rect: tuple
+    moving: bool = False
+
+    def preview(self, mouse, source):
+        if math.dist(self.origin, mouse) >= 3:
+            self.moving = True
+        result = list(self.points)
+        if not self.moving or self.target is None:
+            return result
+        if self.target == "rectangle":
+            x, y, w, h = self.rect
+            a, b = self.origin[0]-x, self.origin[1]-y
+            c, d = max(0, min(w-1, mouse[0]-x)), max(0, min(h-1, mouse[1]-y))
+            if abs(c-a) < 3 or abs(d-b) < 3:
+                return result
+            return rescale([(a, b), (c, b), (c, d), (a, d)], (w, h), source)
+        # Clamp a single delta for translations so clipping cannot distort the polygon.
+        selected = range(len(result)) if self.target == "move" else [self.target]
+        offset = []
+        for axis in (0, 1):
+            end = source[axis] - 1
+            delta = round((mouse[axis] - self.origin[axis]) * end / (self.rect[axis+2]-1))
+            coords = [result[i][axis] for i in selected]
+            offset.append(max(-min(coords), min(end-max(coords), delta)))
+        for i in selected:
+            x, y = result[i]
+            result[i] = (x+offset[0], y+offset[1])
+        return result
+
+
+def check_shape(points, closed):
+    if len(points) != len(set(points)):
+        raise ValueError("请勿重叠顶点。")
+    if closed and len(points) >= 3:
+        validate_gate([(0, 0), (1, 1)], points)
+    elif not closed and len(points) >= 2:
+        validate_gate(points)
 
 
 def _run(options, messages):
@@ -162,12 +258,90 @@ def apply_icon(root):
     return icons[2]
 
 
+def theme(root):
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", background=PAPER, foreground=INK, font=(FONT, -14),
+                    bordercolor=LINE, lightcolor=PAPER, darkcolor=LINE, focuscolor=MUTED)
+    style.configure("TButton", background=SOFT, padding=(10, 7), borderwidth=0, relief="flat")
+    style.map("TButton", foreground=[("disabled", "#92979f")],
+              background=[("disabled", "#f5f6f7"), ("pressed", LINE), ("active", HOVER)])
+    for name, color, hover in (("Go", INK, "#383c42"), ("Stop", "#b4302d", "#86241f")):
+        style.configure(name+".TButton", foreground=PAPER, background=color,
+                        padding=(12, 8), font=(FONT, -14, "bold"))
+        style.map(name+".TButton", foreground=[("disabled", "#707680"), ("!disabled", PAPER)],
+                  background=[("disabled", LINE), ("active", hover), ("!active", color)])
+    for name, bg, pad, fg in (("Nav", PAPER, (10, 7), INK), ("Small", SOFT, (8, 5), INK),
+                              ("Question", PAPER, (5, 1), MUTED), ("Flat", PAPER, (6, 5), INK)):
+        style.configure(name+".TButton", font=(FONT, -13), foreground=fg,
+                        background=bg, padding=pad)
+    style.configure("TNotebook", padding=0, borderwidth=0)
+    style.configure("TNotebook.Tab", padding=(12, 8))
+    style.map("TNotebook.Tab", foreground=[("selected", INK)], background=[("selected", SOFT)])
+    style.configure("Treeview", rowheight=28, fieldbackground=PAPER, background=PAPER,
+                    bordercolor=LINE, lightcolor=LINE, darkcolor=LINE)
+    style.configure("Treeview.Heading", padding=4, font=(FONT, -13, "bold"), background=SOFT)
+    style.configure("TProgressbar", background=INK, troughcolor=LINE, borderwidth=0)
+    style.configure("Queue.Treeview.Heading", padding=(2, 6), relief="flat", borderwidth=0,
+                    lightcolor=SOFT, darkcolor=SOFT, bordercolor=SOFT, foreground=MUTED,
+                    font=(FONT, -13), background=SOFT)
+    style.map("Queue.Treeview.Heading", background=[("active", HOVER)])
+    style.configure("Queue.Vertical.TScrollbar", width=10, arrowsize=10, borderwidth=0,
+                    troughcolor=SOFT, lightcolor=HOVER, darkcolor=HOVER, background=HOVER)
+
+    style.configure("TCheckbutton", indicatorbackground=PAPER, indicatorforeground=INK)
+    style.map("TCheckbutton", background=[("active", PAPER)])
+    style.map("TCombobox", fieldbackground=[("readonly", PAPER)], foreground=[("readonly", INK)])
+    # Stretch only the centers; retain native focus, mnemonic and keyboard support.
+    root.button_faces = []
+
+    def face(fill, outline):
+        art = Image.new("RGBA", (80, 80))
+        pen = ImageDraw.Draw(art)
+        pen.rounded_rectangle((0, 0, 79, 79), radius=24, fill=fill, outline=outline, width=4)
+        image = ImageTk.PhotoImage(art.resize((20, 20), Image.Resampling.LANCZOS), master=root)
+        root.button_faces.append(image)
+        return image
+
+    for name, normal, edge, hover, down, disabled in (
+            ("Go", INK, INK, "#34383e", "#08090a", LINE),
+            ("Stop", "#b4302d", "#b4302d", "#9e2826", "#86241f", LINE),
+            ("Nav", PAPER, LINE, SOFT, LINE, SOFT),
+            ("Small", PAPER, LINE, SOFT, LINE, SOFT)):
+        element = "Flow." + name + ".border"
+        style.element_create(element, "image", face(normal, edge), ("disabled", face(disabled, disabled)),
+                             ("pressed", face(down, down)), ("active", face(hover, hover)),
+                             border=7, padding=0, sticky="nsew")
+        style.layout(name + ".TButton", [
+            (element, {"sticky": "nswe", "children": [
+                ("Button.padding", {"sticky": "nswe", "children": [
+                    ("Button.focus", {"sticky": "nswe", "children": [
+                        ("Button.label", {"sticky": "nswe"})]})]})]})])
+    # Keep native keyboard navigation and radio group semantics in a segmented control.
+    style.layout("Choice.TRadiobutton", [
+        ("Radiobutton.padding", {"sticky": "nswe", "children": [
+            ("Radiobutton.focus", {"sticky": "nswe", "children": [
+                ("Radiobutton.label", {"sticky": "nswe"})]})]})])
+    style.configure("Choice.TRadiobutton", padding=(10, 6), background=SOFT, font=(FONT, -13))
+    style.map("Choice.TRadiobutton",
+              background=[("disabled", SOFT), ("selected", INK), ("active", HOVER)],
+              foreground=[("disabled", MUTED), ("selected", PAPER)])
+
+
+def divider(parent, vertical=False, pad=0):
+    if vertical:
+        tk.Frame(parent, width=1, height=20, bg=LINE).pack(side="left", padx=pad)
+    else:
+        tk.Frame(parent, height=1, bg=LINE).pack(fill="x", pady=pad)
+
+
 class App:
     def __init__(self, root):
         self.root = root
         self.logo = apply_icon(root)
-        root.title("Flow26    |    本地客流工作台    2.3.3")
-        root.geometry(f"{min(1340, root.winfo_screenwidth()-34)}x{min(850, root.winfo_screenheight()-85)}")
+        root.title("Flow26    |    本地客流工作台    2.4.0")
+        width = min(1440, root.winfo_screenwidth()-34)
+        root.geometry(f"{width}x{min(880, root.winfo_screenheight()-84)}")
         root.minsize(955, 605)
         root.configure(bg=PAPER)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -188,55 +362,26 @@ class App:
         self.report_dialog = None
         self.original_output = None
         self.fresh = True
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure(".", background=PAPER, foreground=INK, font=(FONT, -14))
-        style.configure("TButton", padding=(10, 7), background="#e0e8f2", borderwidth=0, relief="flat")
-        style.map("TButton", background=[("active", "#cedae7")])
-        style.configure("Question.TButton", font=(FONT, -13, "bold"), foreground="#096854",
-                        background=PAPER, padding=(4, 1))
-        style.map("Question.TButton", background=[("active", "#d6eee7")])
-        style.configure("TNotebook", padding=0, borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(12, 8))
-        style.map("TNotebook.Tab", foreground=[("selected", "#076451")], background=[("selected", "#d6eee7")])
-        style.configure("Treeview", rowheight=27, fieldbackground="white", background="white")
-        style.configure("Treeview.Heading", padding=4, font=(FONT, -13, "bold"))
-        style.configure("TProgressbar", background="#138461", troughcolor="#dae4f0", borderwidth=0)
-        for name, color, hover in (("Go", "#136752", "#095541"), ("Stop", "#ab3d34", "#812b23")):
-            style.configure(name+".TButton", foreground="white", background=color, padding=(12, 9))
-            style.map(name+".TButton", background=[("disabled", "#a7b8c3"), ("active", hover)])
-        header = ttk.Frame(root)
-        header.pack(fill="x", padx=18, pady=(12, 10))
-        self.brand = ttk.Label(header, image=self.logo)
-        self.brand.pack(side="left", padx=(0, 8))
-        ttk.Label(header, text="Flow26", font=(FONT, -24, "bold"), foreground="#0b715a").pack(side="left")
-        ttk.Label(header, text="客流工作台", font=(FONT, -18, "bold")).pack(side="left", padx=(10, 18))
-        for title, fn in (("选择文件夹", self.choose_folder), ("选择视频", self.choose_video),
-                          ("一键训练", self.quick_train), ("视频训练", self.open_trainer),
-                          ("男女模型", self.open_attributes),
-                          ("合并旧表", self.merge)):
-            b = self.button(header, title, fn)
-            b.configure(width=0)
-            if title in ("选择文件夹", "一键训练"):
-                b.configure(style="Go.TButton")
-            b.pack(side="right", padx=(7, 0))
-        chk = ttk.Checkbutton(header, variable=self.recursive, text="含子目录")
-        chk.pack(side="right")
-        self.controls.append(chk)
-        width = min(1340, root.winfo_screenwidth()-34)
-        right = ttk.Frame(root, width=max(344, min(466, width-609)))
-        self.queue_panel = right
-        right.pack(side="right", fill="y", padx=(0, 16), pady=(0, 12))
+        self.drag = self.drag_preview = None
+        self.changes = deque(maxlen=64)
+        self.frame_cache = None
+        theme(root)
+        self.header(root)
+        self.metrics(root)
+        self.footer(root)
+        right = self.queue_panel = ttk.Frame(root, width=self.panel_width(width))
+        right.pack(side="right", fill="y", padx=(0, 18), pady=(14, 14))
         right.pack_propagate(False)
+        tk.Frame(root, bg=LINE, width=1).pack(side="right", fill="y", padx=18)
         self.action = ttk.Button(right, text="开始统计", style="Go.TButton", command=self.toggle)
-        self.action.pack(side="bottom", fill="x", pady=(8, 0))
+        self.action.pack(side="bottom", fill="x", pady=(8, 0), ipady=3)
         actions = ttk.Frame(right)
         actions.pack(side="bottom", fill="x")
-        self.review = ttk.Button(actions, text="复核与修正", command=self.review_events)
-        self.review.pack(side="left", expand=True, fill="x", padx=(0, 4))
-        self.export = ttk.Button(actions, text="保存报表", command=self.save_report)
-        self.export.pack(side="left", expand=True, fill="x", padx=(0, 4))
-        self.folder = ttk.Button(actions, text="结果目录", command=self.open_folder)
+        self.review = ttk.Button(actions, text="复核与修正", width=0, command=self.review_events)
+        self.review.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        self.export = ttk.Button(actions, text="保存报表", width=0, command=self.save_report)
+        self.export.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        self.folder = ttk.Button(actions, text="结果目录", width=0, command=self.open_folder)
         self.folder.pack(side="left", expand=True, fill="x")
         self.queue_widgets(right)
         self.options_window = tk.Toplevel(root)
@@ -267,9 +412,9 @@ class App:
         self.margin = self.field(self.cross_options, "缓冲带（像素）", "5")
         self.rearm = self.field(self.cross_options, "折返间隔（秒）", "0.8")
         self.screen_options = ttk.Frame(panel)
-        self.hint(self.screen_options, "出现即计，每段中同一轨迹只计一次。方向按首尾位移统计，默认向下为正。静止、短轨和方向不明者也计入总数。")
-        self.hint(self.screen_options, "上排按男、女、背面、未判定互斥统计。下排按行进方向独立估计男女，含背面。请勿将两排相加。")
-        self.hint(panel, "按轨迹综合多帧作外观估计。不能确定的样本仍计入总数。人群密集建议逐帧检测。")
+        self.hint(self.screen_options, "同一条轨迹每段只计一次。按起点到终点的位移判断方向。")
+        self.hint(self.screen_options, "男、女、背面和未判定的合计即累计人数。方向分项已含背面，不能重复相加。")
+        self.hint(panel, "关闭分类或外观置信度不足时会显示未判定。未判定仍计入总数，可在“复核与修正”中筛选。")
         devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in ort.get_available_providers() else [])
         self.device = self.field(models, "计数设备", "CPU", devices)
         self.hint(models, "此设备仅用于客流检测。训练会自动测试 NVIDIA 显卡并优先使用可用显卡。")
@@ -291,109 +436,233 @@ class App:
         root.bind("<Configure>", self.resize_layout, add="+")
         main.pack(fill="both", expand=True, padx=16, pady=(0, 12))
         chooser = ttk.Frame(main)
-        chooser.pack(fill="x", pady=(1, 9))
+        chooser.pack(fill="x", pady=(14, 8))
         for label, kind in (("画面人数", "screen"), ("过线计数", "crossing")):
             item = ttk.Radiobutton(chooser, text=label, variable=self.count_mode, value=kind,
-                                   command=self.change_count_mode)
-            item.pack(side="left", padx=(0, 18))
+                                   command=self.change_count_mode, style="Choice.TRadiobutton")
+            item.pack(side="left")
             self.controls.append(item)
         self.axis_bar = ttk.Frame(chooser)
-        ttk.Label(self.axis_bar, text="正向").pack(side="left", padx=(0, 4))
+        ttk.Label(self.axis_bar, text="正向", foreground=MUTED, font=(FONT, -13)).pack(side="left", padx=(14, 6))
         self.axis = ttk.Combobox(self.axis_bar, values=list(AXES), state="readonly", width=7)
         self.axis.current(0)
         self.controls.append(self.axis)
-        self.axis.pack(side="left")
-        self.rule = ttk.Label(chooser, text="", foreground="#076451", font=(FONT, -13, "bold"))
-        self.rule.pack(side="right")
-        strip = tk.Frame(main, bg=INK)
-        strip.pack(fill="x")
-        self.counts = {}
-        for label, color in (("总人数", "white"), ("总人次", "white"), ("男", "#a7d4ff"),
-                             ("女", "#ffc2dc"), ("背面", ORANGE), ("未判定", "#e4ebf8")):
-            self.counts[label] = tk.Label(strip, bg=INK, fg=color, font=(FONT, -16, "bold"), pady=6)
-        base = tk.Frame(main, bg="#32455b")
-        base.pack(fill="x")
-        self.split_panels, self.split_labels = {}, {}
-        for key, color in zip(LABELS, (GREEN, ORANGE, "#e4ebf8")):
-            panel = self.split_panels[key] = tk.Frame(base, bg="#203249")
-            heading = self.counts[LABELS[key]] = tk.Label(panel, bg="#203249", fg=color,
-                                                         font=(FONT, -14, "bold"), pady=1)
-            heading.pack(fill="x")
-            line = self.split_labels[key] = tk.Label(panel, width=1, bg="#203249", fg="white",
-                                                    font=(FONT, -13), pady=2)
-            line.pack(fill="x")
-        self.set_counts(0, 0)
-        self.title = ttk.Label(main, text="添加视频或选择整个文件夹", width=10, foreground=MUTED)
-        self.title.pack(fill="x", pady=(6, 5))
-        self.bar = ttk.Progressbar(main, maximum=100)
-        self.bar.pack(side="bottom", fill="x", pady=(5, 0))
-        footer = ttk.Frame(main)
-        footer.pack(side="bottom", fill="x", pady=(7, 0))
-        self.credit = ttk.Label(footer, text=CREDIT, foreground="#496479", font=(FONT, -13))
-        self.credit.pack(side="right", padx=(10, 0))
-        self.question = question_button(footer)
-        self.status = ttk.Label(footer, width=10, foreground=MUTED)
-        self.status.pack(side="left", fill="x", expand=True)
-        short = ttk.Frame(main)
-        short.pack(side="bottom", fill="x", pady=(9, 0))
-        for idx, title in enumerate(("统计设置", "模型与机位")):
-            self.button(short, title, lambda idx=idx: self.show_options(idx)).pack(side="left", padx=(0, 5))
-        self.data_folder = ttk.Button(short, text="数据目录", command=self.open_data_folder)
-        self.data_folder.pack(side="left", padx=(0, 5))
-        self.parallel_label = ttk.Label(short, foreground=MUTED, text="并行进程 · 自动")
+        self.axis.pack(side="left", ipady=2)
+        for index, label in ((1, "模型与机位"), (0, "统计设置")):
+            btn = self.button(chooser, label, lambda idx=index: self.show_options(idx))
+            btn.configure(width=0, style="Small.TButton")
+            btn.pack(side="right", padx=(6, 0))
+        self.title = ttk.Label(main, text="录像预览", width=10, foreground=MUTED, font=(FONT, -13))
+        self.title.pack(fill="x", pady=(1, 8))
+        info = ttk.Frame(main)
+        info.pack(side="bottom", fill="x", pady=(8, 0))
+        self.rule = ttk.Label(info, foreground=MUTED, font=(FONT, -13))
+        self.rule.pack(side="left")
+        self.parallel_label = ttk.Label(info, foreground=MUTED, text="并行进程 · 自动", font=(FONT, -13))
         self.parallel_label.pack(side="right")
         tools = ttk.Frame(main)
-        tools.pack(side="bottom", fill="x", pady=(6, 0))
+        tools.pack(side="bottom", fill="x", pady=(10, 0))
         self.toolbars = {}
+        first_editor = len(self.controls)
         for kind, modes, commands in (
             ("screen", ("有效区", "排除区"), [("全画面", self.full_frame), ("右侧橱窗", self.window_mask)]),
             ("crossing", ("计数线", "有效区"), [("换向", self.swap), ("中线", self.center_line)])):
             bar = self.toolbars[kind] = ttk.Frame(tools)
             for mode in modes:
-                rb = ttk.Radiobutton(bar, text=mode, variable=self.mode, value=mode, command=self.switch_mode)
+                rb = ttk.Radiobutton(bar, text=mode, variable=self.mode, value=mode,
+                                     command=self.switch_mode, style="Choice.TRadiobutton")
                 self.controls.append(rb)
-                rb.pack(side="left", padx=(0, 4))
+                rb.pack(side="left")
+            divider(bar, True, 10)
             for label, fn in [("撤销", self.undo), ("清除", self.clear)] + commands:
                 btn = self.button(bar, label, fn)
-                btn.configure(width=8 if len(label)==4 else 6 if len(label)>2 else 4)
-                btn.pack(side="left", padx=2)
+                btn.configure(width=0, style="Small.TButton")
+                btn.pack(side="left", padx=(0, 5))
         self.check(tools, "单独设置", self.custom, self.scope, side="right")
-        self.canvas = tk.Canvas(main, bg="#111e30", width=1, height=1, highlightthickness=0)
+        self.edit_buttons = self.controls[first_editor:]
+        self.canvas = tk.Canvas(main, bg=SOFT, width=1, height=1, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.render)
         self.canvas.bind("<Button-1>", self.click)
-        self.canvas.bind("<Button-3>", lambda e: self.undo() if not self.running else None)
+        self.canvas.bind("<Motion>", self.hover)
+        self.canvas.bind("<B1-Motion>", self.drag_shape)
+        self.canvas.bind("<ButtonRelease-1>", self.release)
+        self.canvas.bind("<Button-3>", lambda e: self.undo())
+        self.canvas.bind("<Escape>", self.cancel_drag)
+        self.canvas.bind("<FocusOut>", self.cancel_drag)
+        self.canvas.bind("<Control-z>", lambda e: self.undo())
+        self.import_folder = self.button(self.canvas, "选择文件夹", self.choose_folder)
+        self.import_folder.configure(style="Go.TButton", width=13)
+        self.explain_controls()
         self.change_count_mode()
-        self.enable_controls()
-        if last_model():
-            self.use_model(last_model(), remember=False)
+        if (active := last_model()):
+            self.use_model(active, remember=False)
+
+    def header(self, root):
+        from app_menu import SettingsMenu
+        header = ttk.Frame(root)
+        header.pack(fill="x", padx=18, pady=10)
+        self.brand = ttk.Label(header, image=self.logo)
+        self.brand.pack(side="left", padx=(0, 9))
+        ttk.Label(header, text="Flow26", font=(FONT, -22, "bold")).pack(side="left")
+        divider(header, True, 14)
+        ttk.Label(header, text="客流工作台", font=(FONT, -16, "bold")).pack(side="left")
+        self.learning = self.button(header, "学习中心", self.open_learning)
+        self.learning.configure(width=0, style="Go.TButton")
+        self.learning.pack(side="right", padx=(12, 0))
+        self.help = SettingsMenu(header, self)
+        self.help.pack(side="right", padx=(5, 0))
+        for label, command in (("合并旧表", self.merge), ("男女模型", self.open_attributes),
+                               ("视频训练", self.open_trainer), ("一键训练", self.quick_train)):
+            btn = self.button(header, label, command)
+            btn.configure(width=0, style="Nav.TButton")
+            btn.pack(side="right", padx=(5, 0))
+        self.current_model = ttk.Label(header, text="YOLO26n", width=4,
+                                       font=(FONT, -13), foreground=MUTED)
+        self.current_model.pack(side="left", expand=True, fill="x", padx=12)
+        divider(root)
+
+    def open_learning(self):
+        from learning_ui import open_learning
+        open_learning(self)
+
+    def metrics(self, root):
+        overview = ttk.Frame(root)
+        overview.pack(fill="x", pady=11, padx=18)
+        overview.columnconfigure(0, weight=10, uniform="band")
+        overview.columnconfigure(2, weight=11, uniform="band")
+        strip = ttk.Frame(overview)
+        strip.grid(row=0, column=0, sticky="nsew")
+        tk.Frame(overview, width=1, bg=LINE).grid(row=0, column=1, sticky="ns", pady=5)
+        base = ttk.Frame(overview)
+        base.grid(row=0, column=2, sticky="nsew")
+        self.counts, self.tiles = {}, {}
+        for label in ("总人数", "总人次", "男", "女", "背面", "未判定"):
+            tile = self.tiles[label] = ttk.Frame(strip)
+            caption = "累计人数" if label == "总人数" else label
+            ttk.Label(tile, text=caption, foreground=MUTED, font=(FONT, -13)).pack(anchor="w")
+            number = self.counts[label] = ttk.Label(tile, font=(FONT, -26, "bold"))
+            number.pack(anchor="w")
+        self.split_panels, self.split_labels = {}, {}
+        for key, title in LABELS.items():
+            panel = self.split_panels[key] = ttk.Frame(base)
+            heading = self.counts[title] = ttk.Label(panel, font=(FONT, -16, "bold"))
+            heading.pack(pady=(3, 0))
+            line = self.split_labels[key] = ttk.Label(panel, width=1, anchor="center",
+                                                      foreground=MUTED, font=(FONT, -12))
+            line.pack(fill="x", pady=(3, 0))
+        self.set_counts(0, 0)
+        divider(root)
+
+    def footer(self, root):
+        footer = ttk.Frame(root)
+        footer.pack(side="bottom", fill="x", padx=18, pady=7)
+        self.credit = ttk.Label(footer, text=CREDIT, foreground=MUTED, font=(FONT, -13))
+        self.credit.pack(side="right", padx=(16, 0))
+        self.question = question_button(footer)
+        self.data_folder = ttk.Button(footer, text="数据目录", command=self.open_data_folder,
+                                      width=0, style="Question.TButton")
+        self.data_folder.pack(side="right")
+        self.status = ttk.Label(footer, width=10, font=(FONT, -13), foreground=MUTED)
+        self.status.pack(side="left", fill="x", expand=True)
+        track = tk.Frame(root, bg=LINE, height=4)
+        track.pack(side="bottom", fill="x")
+        self.bar = ttk.Progressbar(track, maximum=100)
+        self.bar.place(relwidth=1, relheight=1)
+
+    def explain_controls(self):
+        """Overlay short hints without overwriting task feedback or progress."""
+        hints = {
+            "一键训练": "用勾选的录像抽帧。确认行人框后，程序会训练并对比新旧模型。",
+            "视频训练": "管理不同训练项目，手动调整样本、训练轮数和续训权重。",
+            "男女模型": "导入和管理已确认的分类照片，训练或更换分类模型。",
+            "合并旧表": "把多份已有报表合并成一份 Excel，无需重跑视频。",
+            "学习中心": "查看新旧模型的验证结果，管理正在使用的行人模型。",
+            "画面人数": "统计整段视频中出现的行人。同一条轨迹只计一次，无需画线。",
+            "过线计数": "只统计穿越计数线的人次。一个人折返时可以再次计入。",
+            "统计设置": "调整检测置信度、并行进程和连续确认帧数等参数。",
+            "模型与机位": "更换行人检测模型，或保存、加载机位与区域设置。",
+            "选择文件夹": "导入文件夹里的录像。勾选“含子目录”还会读取下级文件夹。",
+            "选择视频": "导入单段或多段录像。按住 Ctrl 或 Shift 可多选。",
+            "含子目录": "在下次选择文件夹时生效。取消勾选则只读取当前目录。",
+            "仅失败": "选中本批出错的视频，再点“开始统计”即可重试。请先保存已完成的结果。",
+            "有效区": "在画面上点击至少三个点。只有区域内的目标才参与统计。",
+            "排除区": "在画面上点击至少三个点，圈出不应计入的反光、橱窗或其他区域。",
+            "计数线": "依次点击两点或多点画线。绿色箭头指向正向，橙色指向反向。",
+            "单独设置": "只为当前预览片段调整机位。取消勾选将还原整批共享设置。",
+            "撤销": "回退上一次绘制、拖动或清除。也可以在预览上单击鼠标右键。",
+            "清除": "清空正在编辑的区域或计数线，其他设置保持不变。",
+            "全画面": "清除有效区和排除区，恢复统计整幅画面。",
+            "右侧橱窗": "套用右侧橱窗排除示例。请根据实际画面调整红框。",
+            "中线": "在画面中央放置一条水平计数线。",
+            "换向": "反转当前计数线的正向和反向。",
+            "复核与修正": "统计完成后可回看记录，筛选未判定、修正分类或补录。",
+            "保存报表": "统计完成后可将本批结果保存为 Excel。",
+            "结果目录": "保存报表后，打开最近一次保存报表的文件夹。",
+            "数据目录": "打开安装目录下的 Flow26Data，查看训练样本、报表和设置。",
+        }
+        tip = ttk.Label(self.status, font=(FONT, -13), foreground=INK, anchor="w")
+
+        def explain(widget, text):
+            if self.running:
+                return
+            if widget in self.edit_buttons and not self.video:
+                text = "请先选择视频或文件夹，再在预览中调整机位。"
+            tip.configure(text=text)
+            tip.place(x=0, y=0, relwidth=1, relheight=1)
+
+        targets = {self.axis: "选择画面中算作正向的移动方向。短轨迹和静止目标可能显示方向未定。",
+                   self.help: "调整统计与模型设置，按 F1 查看说明，或检查软件更新。",
+                   self.action: "勾选录像后开始批量统计。全部处理结束后统一保存报表。"}
+        for widget in [*self.controls, self.data_folder, self.review, self.export, self.folder]:
+            if widget.winfo_toplevel() is self.root and "text" in widget.keys():
+                label = widget.cget("text")
+                if label in hints:
+                    targets[widget] = hints[label]
+        for widget, text in targets.items():
+            for event in ("<Enter>", "<FocusIn>"):
+                widget.bind(event, lambda e, text=text: explain(e.widget, text), add="+")
+            for event in ("<Leave>", "<FocusOut>", "<Button-1>", "<KeyPress>"):
+                widget.bind(event, lambda e: tip.place_forget(), add="+")
 
     def queue_widgets(self, panel):
         header = ttk.Frame(panel)
-        header.pack(fill="x", pady=(1, 9))
-        ttk.Label(header, text="待测列表", font=(FONT, -18, "bold")).pack(side="left")
-        self.queue_total = ttk.Label(header, text="已选 0 / 0", foreground="#076451", font=(FONT, -14, "bold"))
-        self.queue_total.pack(side="right")
+        header.pack(fill="x", pady=(0, 9))
+        ttk.Label(header, text="待测列表", font=(FONT, -17, "bold")).pack(side="left")
+        self.queue_total = ttk.Label(header, text="已选 0 / 0", width=1, foreground=MUTED, font=(FONT, -13))
+        for title, fn in (("选择文件夹", self.choose_folder), ("选择视频", self.choose_video)):
+            btn = self.button(header, title, fn)
+            btn.configure(style="Small.TButton", width=0)
+            btn.pack(side="right", padx=(6, 0))
+        self.queue_total.pack(side="left", expand=True, fill="x", padx=(9, 0))
         marks = ttk.Frame(panel)
-        marks.pack(fill="x", pady=(0, 7))
+        marks.pack(fill="x", pady=(0, 8))
+        chk = ttk.Checkbutton(marks, variable=self.recursive, text="含子目录")
+        chk.pack(side="right")
+        self.controls.append(chk)
+        self.mark_buttons = []
         for label, mode in (("全选", "all"), ("全不选", "none"), ("反选", "invert")):
             b = self.button(marks, label, lambda op=mode: self.mark_all(op))
-            b.configure(width=6)
-            b.pack(side="left", padx=(0, 5))
+            self.mark_buttons.append(b)
+            b.configure(width=0, style="Flat.TButton")
+            b.pack(side="left")
         self.failed_filter = self.button(marks, "仅失败", lambda: self.mark_all("failed"))
-        self.failed_filter.configure(width=7)
-        self.failed_filter.pack(side="right")
-        self.queue_counter = ttk.Label(panel, foreground=MUTED, text="选择文件夹后自动勾选全部视频")
-        self.queue_counter.pack(fill="x", pady=(1, 8))
-        self.row_info = ttk.Label(panel, text="单击方框勾选，双击文件名预览", width=10, foreground=MUTED)
-        self.row_info.pack(side="bottom", fill="x", pady=(8, 9))
+        self.failed_filter.configure(width=0, style="Flat.TButton")
+        self.failed_filter.pack(side="left")
+        self.row_info = ttk.Label(panel, text="勾选后参与统计，双击文件名预览", width=10,
+                                  font=(FONT, -13), foreground=MUTED)
+        self.row_info.pack(side="bottom", fill="x", pady=(2, 10))
+        self.queue_counter = ttk.Label(panel, foreground=INK, font=(FONT, -13),
+                                       text="导入后自动勾选全部录像")
+        self.queue_counter.pack(side="bottom", fill="x", pady=(10, 2))
         listing = ttk.Frame(panel)
         listing.pack(fill="both", expand=True)
+        self.empty_queue = ttk.Label(listing, text="尚未导入录像", foreground=MUTED, font=(FONT, -14))
         self.icons = {}
         for value in (True, False):
             im = Image.new("RGBA", (19, 19))
             draw = ImageDraw.Draw(im)
-            color = "#08785f" if value else "#8292a7"
+            color = INK if value else "#9ca3ac"
             draw.rounded_rectangle((1, 1, 17, 17), radius=4, outline=color,
                                    fill=color if value else "white", width=2)
             if value:
@@ -404,12 +673,13 @@ class App:
         style.layout("Queue.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
             ("Treeitem.image", {"side": "left", "sticky": "w"}),
             ("Treeitem.text", {"side": "left", "sticky": "w"})]})])
-        style.map("Queue.Treeview", background=[("selected", "#d9f2eb")], foreground=[("selected", "#0b5348")])
+        style.map("Queue.Treeview", background=[("selected", "#e9edf2")], foreground=[("selected", INK)])
         self.table = ttk.Treeview(listing, columns=("clip","state","all","male","female","back","unknown"),
                                   style="Queue.Treeview", height=5, selectmode="browse")
         self.table.column("#0", width=32, minwidth=32, stretch=False, anchor="center")
         self.table.heading("#0", text="选", command=self.flip_all)
-        scroll = ttk.Scrollbar(listing, orient="vertical", command=self.table.yview)
+        scroll = ttk.Scrollbar(listing, orient="vertical", command=self.table.yview,
+                               style="Queue.Vertical.TScrollbar")
         scroll.pack(side="right", fill="y")
         self.table.configure(yscrollcommand=scroll.set)
         for col, title, size in zip(self.table["columns"], ("录像文件","状态","人数","男","女","背面","待定"),
@@ -418,6 +688,8 @@ class App:
             self.table.column(col, width=size, minwidth=105 if col=="clip" else size,
                               stretch=col=="clip", anchor="w" if col=="clip" else "center")
         self.table.pack(fill="both", expand=True)
+        self.empty_queue.place(relx=0.5, rely=0.55, anchor="center")
+        self.empty_queue.lift()
         self.table.bind("<Button-1>", self.queue_click)
         self.table.bind("<Double-1>", self.queue_double)
         self.table.bind("<Return>", self.select_row)
@@ -428,10 +700,14 @@ class App:
         for tag, color in (("error", "#bd403a"), ("done", "#147454"), ("running", "#2157a4"), ("skip", "#788899")):
             self.table.tag_configure(tag, foreground=color)
 
+    @staticmethod
+    def panel_width(width):
+        return max(350, min(540, int(width*0.385)))
+
     def resize_layout(self, event):
         if event.widget is not self.root:
             return
-        width = max(344, min(490, event.width-609))
+        width = self.panel_width(event.width)
         self.queue_panel.configure(width=width)
         self.configure_columns(width)
 
@@ -463,11 +739,10 @@ class App:
         self.axis_bar.pack_forget()
         if self.screen:
             self.axis_bar.pack(side="left")
-        self.rule.configure(text="出现即计 · 方向分项含背面" if self.screen else "双向过线 · 每次穿越计一次")
+        self.rule.configure(text="未判定计入总数，可在“复核与修正”中筛选。")
         self.example_btn.configure(text="加载右侧橱窗排除示例" if self.screen else "加载商场通道示例")
-        for label, item in self.counts.items():
-            if label not in LABELS.values():
-                item.pack_forget()
+        for tile in self.tiles.values():
+            tile.pack_forget()
         for key, panel in self.split_panels.items():
             panel.pack_forget()
             if key != "unknown" or self.screen:
@@ -475,9 +750,10 @@ class App:
         names = (("总人数", "男", "女", "背面", "未判定") if self.screen else
                  ("总人次", "男", "女", "未判定"))
         for key in names:
-            self.counts[key].pack(side="left", expand=True)
+            self.tiles[key].pack(side="left", expand=True, fill="x")
         self.configure_columns(self.queue_panel.winfo_width())
-        self.mode.set("有效区" if self.screen else "计数线")
+        self.reset_editor()
+        self.mode.set(self.default_mode())
         if self.run_mode and self.run_mode != kind:
             self.set_counts(0, 0)
             self.progress.clear()
@@ -493,15 +769,18 @@ class App:
     def window_mask(self):
         if self.first is None:
             return messagebox.showinfo("排除区", "请先加载录像。", parent=self.root)
+        self.record_edit()
         src = Path(__file__).resolve().parent / "presets/shop-window.json"
         mask = json.loads(src.read_text(encoding="utf8"))
         self.exclusion = rescale(mask["exclude_roi"], mask["reference_size"], self.first.size)
         self.mode.set("排除区")
         self.save_gate()
         self.switch_mode()
-        self.status.configure(text="已排除右侧橱窗示例区域。请对照预览，单击可重新画红框。")
+        self.status.configure(text="拖动红框内部移动排除区，拖动圆点调整边界。右键撤销。")
 
     def full_frame(self):
+        if self.region or self.exclusion:
+            self.record_edit()
         self.region.clear()
         self.exclusion.clear()
         self.mode.set("有效区")
@@ -650,6 +929,7 @@ class App:
             p = Path(path)
             name = f"训练版 · {p.parents[2].name[:15]}" if p.name == "best.onnx" and len(p.parents) > 2 else p.name
         self.model.configure(text=name)
+        self.current_model.configure(text=name if path else "YOLO26n")
         if remember:
             try:
                 remember_model(path)
@@ -673,7 +953,7 @@ class App:
     def open_attributes(self):
         from attributes_ui import open_attributes
         from quick_ui import project_home
-        open_attributes(self.root, project_home())
+        open_attributes(self.root, project_home(), self.use_model, self.weights)
 
     def merge(self):
         from report_ui import open_merge
@@ -777,7 +1057,9 @@ class App:
         self.custom.set(False)
         self.run_mode = None
         self.mode.set("有效区" if self.screen else "计数线")
+        self.reset_editor()
         self.region, self.exclusion = [], []
+        self.empty_queue.place_forget()
         self.table.delete(*self.table.get_children())
         names = [f.name for f in files]
         self.keys = [f.relative_to(self.source_root).as_posix() for f in files] if self.source_root else names
@@ -792,6 +1074,7 @@ class App:
         self.table.see(str(i))
         self.bar["value"] = 0
         self.set_counts(0, 0)
+        self.points = []
         self.center_line()
         self.set_title(i)
         self.switch_mode()
@@ -813,23 +1096,40 @@ class App:
         self.custom.set(str(path) in self.overrides)
         self.display_gate(self.overrides.get(str(path), self.default_gate))
         self.set_title(i)
-        self.mode.set("有效区" if self.screen else "计数线")
+        self.reset_editor()
+        self.mode.set(self.default_mode())
         self.switch_mode()
+
+    def default_mode(self):
+        if not self.screen:
+            return "计数线"
+        return "排除区" if self.exclusion else "有效区"
 
     def switch_mode(self):
         self.fresh = True
         self.preview = None
-        who = "仅本片" if self.custom.get() else "整批共享"
-        if self.mode.get() == "计数线":
-            tip = "沿入口依次点击两点或多点，右键撤销。箭头表示正向。"
-        elif self.mode.get() == "排除区":
-            tip = "点击至少 3 点，圈出橱窗、模特等干扰区。红框内的行人框中心不计。"
-        elif self.screen and not self.region:
-            tip = "默认统计全画面，直接开始即可。可用排除区过滤橱窗模特。" if not self.exclusion else "已排除红框内的目标，可直接开始。"
-        else:
-            tip = "沿有效区边缘点击至少 3 点，自动闭合。清除后取消限制。"
-        self.status.configure(text=f"{who}  ·  {tip}")
+        self.drag = self.drag_preview = None
+        self.edit_tip()
         self.render()
+        self.enable_controls()
+
+    def edit_tip(self):
+        who = "仅本片" if self.custom.get() else "整批共享"
+        kind = self.mode.get()
+        if not self.video:
+            self.status.configure(text="本地处理    ·    录像与训练数据保存在这台电脑上")
+            return
+        if len(self.editing()) >= (2 if kind == "计数线" else 3):
+            tip = f"拖动{kind}移位，拖圆点调整。右键撤销，点“清除”重画。"
+        elif kind == "计数线":
+            tip = "沿入口依次点击至少两点，右键撤销。绿色箭头表示正向。"
+        elif kind == "排除区":
+            tip = "拖出矩形，或点击至少 3 个点画多边形。红框内的目标不计入。"
+        elif self.screen and not self.region:
+            tip = "默认统计全画面。可拖出矩形或点击至少 3 个点限定有效区。"
+        else:
+            tip = "沿有效区点击至少 3 个点，自动闭合。清除后可以拖出矩形。"
+        self.status.configure(text=f"{who}  ·  {tip}")
 
     def scope(self):
         if not self.video:
@@ -840,6 +1140,7 @@ class App:
         else:
             self.overrides.pop(str(self.video), None)
             self.display_gate(self.default_gate)
+        self.reset_editor()
         i = self.videos.index(self.video)
         self.table.set(str(i), "clip", ("◆ " if self.custom.get() else "") + self.keys[i])
         self.switch_mode()
@@ -894,20 +1195,24 @@ class App:
                 w, h = obj["reference_size"]
                 if min(w, h) < 2 or not all(0 <= x < w and 0 <= y < h for x, y in a+b+c):
                     raise ValueError("计数线或有效区超出参考画面。")
+                self.record_edit()
                 self.display_gate(obj)
-                self.fresh = True
+                self.mode.set(self.default_mode())
+                self.switch_mode()
                 self.save_gate()
                 if example:
                     if not self.screen:
                         self.anchor.set("脚点")
                     self.hide_options()
-                    self.status.configure(text="已排除右侧橱窗，请按实际镜头重画红框。" if self.screen else
+                    self.status.configure(text="拖动红框移动排除区，拖动圆点调整边界。" if self.screen else
                                           "商场通道示例 · 已按脚点设线，请对照入口调整。朝镜头为正向。")
         except Exception as exc:
             messagebox.showerror("机位设置错误", str(exc), parent=self.root)
 
     def center_line(self):
         if self.first:
+            if not self.screen:
+                self.record_edit()
             w, h = self.first.size
             self.points = [(0, h//2), (w-1, h//2)]
             self.mode.set("有效区" if self.screen else "计数线")
@@ -915,22 +1220,52 @@ class App:
             self.save_gate()
 
     def swap(self):
+        if len(self.points) < 2:
+            return
+        self.record_edit()
         self.points.reverse()
         self.save_gate()
 
     def editing(self):
         return {"有效区": self.region, "排除区": self.exclusion, "计数线": self.points}[self.mode.get()]
 
-    def clear(self):
-        self.editing().clear()
-        self.fresh = False
-        self.save_gate()
+    def record_edit(self):
+        self.changes.append((self.mode.get(), self.fresh, self.current_gate()))
 
-    def undo(self):
+    def reset_editor(self):
+        self.drag = self.drag_preview = None
+        self.changes.clear()
+
+    def clear(self):
         if self.editing():
-            self.editing().pop()
+            self.record_edit()
+            self.editing().clear()
             self.fresh = False
             self.save_gate()
+            self.edit_tip()
+
+    def undo(self):
+        if self.running:
+            return
+        if self.drag:
+            self.cancel_drag()
+        elif self.changes:
+            mode, self.fresh, gate = self.changes.pop()
+            self.mode.set(mode)
+            self.display_gate(gate)
+            self.save_gate()
+            self.edit_tip()
+
+    def target_at(self, mouse):
+        coords = view_points(self.editing(), self.first.size, self.rect)
+        return hit_test(coords, mouse, self.mode.get() != "计数线")
+
+    def hover(self, event):
+        if not self.video or self.running or self.drag:
+            return
+        target = self.target_at((event.x, event.y))
+        cursor = "crosshair" if target is None else ("fleur" if target == "move" else "hand2")
+        self.canvas.configure(cursor=cursor)
 
     def click(self, event):
         if self.running:
@@ -938,26 +1273,79 @@ class App:
         if not self.video:
             self.choose_folder()
             return
+        mouse = (event.x, event.y)
         x, y, w, h = self.rect
-        if x <= event.x < x+w and y <= event.y < y+h:
-            pt = (round((event.x-x) * (self.first.width-1)/(w-1)),
-                  round((event.y-y) * (self.first.height-1)/(h-1)))
-            data = self.editing()
-            if self.fresh:
-                data.clear()
-            self.fresh = False
-            if pt not in data:
-                data.append(pt)
-            self.save_gate()
+        target = self.target_at(mouse)
+        if getattr(event, "state", 0) & 1:
+            target = None  # Shift+click allows concave polygons inside the current outline.
+        if target is None and not (x <= event.x < x+w and y <= event.y < y+h):
+            return
+        self.canvas.focus_set()
+        if not self.editing() and self.mode.get() != "计数线":
+            target = "rectangle"
+        self.drag = Drag(mouse, target, list(self.editing()), self.rect)
+
+    def cancel_drag(self, event=None):
+        if self.drag:
+            self.drag = self.drag_preview = None
+            self.render()
+            self.edit_tip()
+
+    def drag_shape(self, event):
+        if not self.drag or self.drag.target is None:
+            return
+        self.drag_preview = self.drag.preview((event.x, event.y), self.first.size)
+        self.status.configure(text="松开鼠标应用调整，按 Esc 取消。")
+        self.render()
+
+    def release(self, event):
+        if not self.drag or self.running:
+            return
+        drag = self.drag
+        self.drag = self.drag_preview = None
+        candidate = drag.preview((event.x, event.y), self.first.size)
+        if drag.target in (None, "rectangle") and not drag.moving:
+            x, y, w, h = drag.rect
+            pt = rescale([(drag.origin[0]-x, drag.origin[1]-y)], (w, h), self.first.size)[0]
+            if self.fresh and self.mode.get() == "计数线":
+                candidate = []
+            candidate.append(pt)
+        if candidate == drag.points:
+            self.edit_tip()
+            self.render()
+            return
+        try:
+            check_shape(candidate, self.mode.get() != "计数线")
+        except ValueError as exc:
+            self.render()
+            self.status.configure(text=f"已保留原形状。{exc}")
+            return
+        self.record_edit()
+        self.editing()[:] = candidate
+        self.fresh = False
+        self.save_gate()
+        self.edit_tip()
+        self.hover(event)
 
     def enable_controls(self):
         for widget in self.controls:
             widget.state(["disabled" if self.running else "!disabled"])
+        for button in self.edit_buttons:
+            button.state(["disabled" if self.running or not self.video else "!disabled"])
+        if self.video and not self.running:
+            for button in self.edit_buttons:
+                disabled = {"撤销": not self.changes, "清除": not self.editing(),
+                            "换向": len(self.points) < 2}.get(button.cget("text"))
+                if disabled:
+                    button.state(["disabled"])
+        for button in self.mark_buttons:
+            button.state(["disabled" if self.running or not self.videos else "!disabled"])
         can_retry = any(v["state"] == "error" for v in self.progress.values())
         self.failed_filter.state(["!disabled" if can_retry and not self.running else "disabled"])
         self.action.state(["!disabled" if self.running or self.checked else "disabled"])
         if not self.running:
-            self.action.configure(text=f"开始统计   ·   已选 {len(self.checked)} 段")
+            self.action.configure(text=(f"开始统计   ·   已选 {len(self.checked)} 段"
+                                        if self.checked else "开始统计"))
         self.folder.state(["!disabled" if self.output and self.output.exists() and not self.running else "disabled"])
         for widget in (self.review, self.export):
             widget.state(["!disabled" if self.results and not self.running else "disabled"])
@@ -974,43 +1362,62 @@ class App:
         for label, widget in self.counts.items():
             if label in LABELS.values():
                 continue
-            caption = "累计人数" if label == "总人数" else label
-            widget.configure(text=f"{caption}  {values[label]:,}")
+            number = f"{values[label]:,}"
+            size = 26 if len(number) <= 5 else 20 if len(number) <= 7 else 15
+            widget.configure(text=number, font=(FONT, -size, "bold"))
         for key, counts in self.directions.items():
             title = LABELS[key]
             self.counts[title].configure(text=f"{title}  {sum(counts.values()):,}")
             text = split_text(counts)
-            self.split_labels[key].configure(text=text, font=(FONT, -11 if len(text) > 21 else -13))
+            self.split_labels[key].configure(text=text, font=(FONT, -11 if len(text) > 18 else -12))
 
     def render(self, event=None):
         canvas = self.canvas
         cw, ch = canvas.winfo_width(), canvas.winfo_height()
         canvas.delete("all")
         if self.first is None:
-            canvas.create_text(cw/2, ch/2-42, text="＋", font=(FONT, -36), fill=GREEN)
-            canvas.create_text(cw/2, ch/2, text="选择整个录像文件夹", font=(FONT, -22, "bold"), fill="white")
-            canvas.create_text(cw/2, ch/2+35, text="自动匹配不同片长   ·   多进程统计   ·   合并导出 Excel",
-                               font=(FONT, -14), fill="#a3b6cd")
+            canvas.configure(bg="#f6f7f8")
+            canvas.create_text(cw/2, ch/2-54, text="导入录像", font=(FONT, -21, "bold"), fill=INK)
+            canvas.create_text(cw/2, ch/2-19, text="批量导入整个文件夹，或在右侧选择单段视频",
+                               font=(FONT, -14), fill=MUTED)
+            canvas.create_window(cw/2, ch/2+25, window=self.import_folder)
+            canvas.create_text(cw/2, ch/2+70, text="MP4   ·   AVI   ·   MOV   ·   MKV   ·   更多格式",
+                               font=(FONT, -12), fill=MUTED)
             return
+        canvas.configure(bg=INK)
         image = self.preview if self.preview is not None else self.first
         x, y, w, h = self.rect = fit(*image.size, cw, ch)
-        self.photo = ImageTk.PhotoImage(image.resize((w, h), Image.Resampling.BILINEAR))
+        if (self.preview is not None or self.frame_cache is not image
+                or (self.photo.width(), self.photo.height()) != (w, h)):
+            self.photo = ImageTk.PhotoImage(image.resize((w, h), Image.Resampling.BILINEAR))
+            self.frame_cache = image if self.preview is None else None
         canvas.create_image(x, y, image=self.photo, anchor="nw")
         if self.preview is not None:
             return
-        def screen(pts):
-            return [(x+a, y+b) for a, b in rescale(pts, self.first.size, (w, h))]
+        if self.drag and self.rect != self.drag.rect:
+            self.drag = self.drag_preview = None
+            self.edit_tip()
         overlays = ((self.region, True, GREEN), (self.exclusion, True, "#ff7267")) if self.screen else (
             (self.region, True, ORANGE), (self.points, False, GREEN))
-        for pts, closed, color in overlays:
-            coords = screen(pts)
+        line_coords = []
+        for pts, closed, color in sorted(overlays, key=lambda part: part[0] is self.editing()):
+            active = pts is self.editing()
+            if active and self.drag_preview is not None:
+                pts = self.drag_preview
+            coords = view_points(pts, self.first.size, self.rect)
+            if not closed:
+                line_coords = coords
             if len(coords) >= 2:
                 path = coords + ([coords[0]] if closed and len(coords)>2 else [])
                 canvas.create_line(*path, fill=INK, width=5)
                 canvas.create_line(*path, fill=color, width=3, dash=(7, 3) if closed else ())
             for px, py in coords:
-                canvas.create_oval(px-5, py-5, px+5, py+5, fill="white", outline=INK, width=2)
-        coords = [] if self.screen else screen(self.points)
+                if active:
+                    canvas.create_oval(px-7, py-7, px+7, py+7, fill=PAPER, outline=INK, width=2)
+                    canvas.create_oval(px-3, py-3, px+3, py+3, fill=color, outline="")
+                else:
+                    canvas.create_oval(px-3, py-3, px+3, py+3, fill=color, outline=INK, width=1)
+        coords = line_coords
         for (a,b),(c,d) in zip(coords, coords[1:]):
             midx, midy = (a+c)/2, (b+d)/2
             length = math.hypot(c-a, d-b)
@@ -1232,6 +1639,7 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DrownedSnake.Flow26")
     window = tk.Tk()
     try:
+        fresh = not storage.settings_dir().exists()
         storage.prepare_desktop()
     except (OSError, ValueError) as exc:
         window.withdraw()
@@ -1241,5 +1649,14 @@ if __name__ == "__main__":
                              parent=window)
         window.destroy()
         sys.exit(1)
+    if fresh:
+        import attributes
+        if attributes.BALANCED.is_file() and not attributes.ACTIVE.exists():
+            try:
+                attributes._set_active(attributes.BALANCED)
+            except Exception as exc:
+                messagebox.showwarning("无法启用均衡版", f"将使用内置 0230。请在男女模型中检查版本。\n{exc}", parent=window)
     App(window)
+    from app_update import check_on_start
+    check_on_start(window)
     window.mainloop()

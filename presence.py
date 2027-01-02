@@ -258,6 +258,10 @@ class ScreenCounter:
             for i, ((track, _, quality, point), (f, s, b, female)) in enumerate(zip(batch, views, strict=True)):
                 gender = None
                 if self.classifier is not None:
+                    # The balanced head shares PP-Human features with the pose net.
+                    # Do not let a second vote from its parent undo a local correction.
+                    if getattr(self.classifier, "pp", False) is True:
+                        female = .5
                     gender = _vote_gender(predictions.get(i, ("unknown", 0.)), female, self.threshold)
                 track.add(f, s, b, gender, quality, point)
                 track.estimate(min(2, self.confirm), self.threshold)

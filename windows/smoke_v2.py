@@ -77,7 +77,7 @@ def exercise_windows(tmp, paths, project):
             with patch.object(app, "show_directory") as show:
                 app.data_folder.invoke()
                 show.assert_called_once_with(storage.DATA_ROOT)
-            assert app.credit.winfo_viewable() and app.credit.cget("text") == "copy@drownedsnake"
+            assert app.credit.winfo_viewable() and app.credit.cget("text") == "copyright@drownedsnake"
             assert app.credit.winfo_width() >= app.credit.winfo_reqwidth()
             assert app.brand.winfo_viewable() and app.logo.width() == 40
             assert app.question.winfo_viewable() and app.question.winfo_width() >= app.question.winfo_reqwidth()
@@ -150,7 +150,7 @@ def exercise_windows(tmp, paths, project):
             skipped = app.table.set("0", "state")
             assert "跳过" in skipped or "未选" in skipped, diagnostic()
             assert "完成" in app.table.set("1", "state"), diagnostic()
-            assert app.credit.winfo_viewable() and app.credit.cget("text") == "copy@drownedsnake"
+            assert app.credit.winfo_viewable() and app.credit.cget("text") == "copyright@drownedsnake"
             assert app.output is None and not report.exists(), diagnostic()
             dialog = app.report_dialog
             assert dialog.win.winfo_exists() and "back" not in dialog.fields, diagnostic()
@@ -205,7 +205,7 @@ def exercise_windows(tmp, paths, project):
             assert "男" in app.split_labels["forward"].cget("text") and "女" in app.split_labels["reverse"].cget("text")
             quick_project = storage.training_project()
             quick = QuickTraining(tk.Toplevel(root), app.use_model, None, paths[1:], quick_project)
-            assert quick.credit.cget("text") == "copy@drownedsnake"
+            assert quick.credit.cget("text") == "copyright@drownedsnake"
             quick.begin(paths[1:])
             while quick.task and not errors and time.monotonic() < deadline:
                 root.update()
@@ -247,7 +247,7 @@ def exercise_windows(tmp, paths, project):
 def train_appearance(tmp, project):
     import cv2
     import numpy as np
-    from attributes import TAGS, get_classifier, import_photos, train_attributes, versions
+    from attributes import TAGS, _set_active, get_classifier, import_photos, train_attributes, versions
 
     rng = np.random.default_rng(837)
     previous = None
@@ -272,6 +272,7 @@ def train_appearance(tmp, project):
             assert previous.is_file() and Path(meta["source"]) == previous
         predictions = get_classifier(model).predict([pixels, pixels])
         assert len(predictions) == 2 and all(0 <= score <= 1 for _, score in predictions)
+        _set_active(model)  # Explicitly choose this candidate for the incremental round.
         previous = model
     print("Two rounds of appearance training, deduplication, replay and ONNX reload passed.", flush=True)
     return previous

@@ -8,7 +8,7 @@ import time
 
 from pack_release import digest
 
-TAG = "flow26-v2.3.3"
+TAG = "flow26-v2.4.0"
 
 
 def api(route, *args):
@@ -20,14 +20,14 @@ def main():
     if repo != "drownedsnake/yolov11-customer-flow" or os.environ["GITHUB_REF"] != "refs/heads/codex/local-yolo26":
         raise RuntimeError("Wrong release target")
     files = sorted(Path("uploads").iterdir())
-    assert {p.name for p in files} == {"Flow26-Setup.exe", "Flow26-Windows-x64-v2.3.3.zip.001",
-                                       "Flow26-Windows-x64-v2.3.3.zip.002", "SHA256SUMS.txt"}
+    assert {p.name for p in files} == {"Flow26-Setup.exe", "Flow26-Windows-x64-v2.4.0.zip.001",
+                                       "Flow26-Windows-x64-v2.4.0.zip.002", "SHA256SUMS.txt"}
     hashes = {p.name: "sha256:" + digest(p) for p in files}
     base = f"repos/{repo}/releases"
     if any(r["tag_name"] == TAG and not r["draft"] for r in api(base)):
         raise RuntimeError("This version is already public")
     ref = ["-f", f"tag_name={TAG}", "-f", f"target_commitish={sha}"]
-    release = api(base, "-X", "POST", *ref, "-f", "name=Flow26 2.3.3 · 训练数据和报表统一保存在安装目录",
+    release = api(base, "-X", "POST", *ref, "-f", "name=Flow26 2.4.0 · 均衡分类、区域编辑与自动检查更新",
                   "-F", "body=@windows/RELEASE.md", "-F", "draft=true")
     rid = release["id"]
     assert release["draft"]
