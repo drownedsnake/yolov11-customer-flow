@@ -1,4 +1,4 @@
-Flow26 2.4.2 | Retail appearance model and evaluation credits
+Flow26 2.4.3 | Retail appearance model and evaluation credits
 
 The release contains a frozen vision encoder and fitted classifier parameters.
 It does not include source photographs, recordings, person crops, per-person
@@ -69,10 +69,12 @@ https://github.com/xh-liu/HydraPlus-Net#pa-100k-dataset
 CC BY 4.0   https://creativecommons.org/licenses/by/4.0/
 https://huggingface.co/datasets/tuandunghcmut/PA-100K/tree/a06cc5e8fddd6a45c03b48cb8074fc852692d24e/data
 
-Flow26 used 1,800 training crops with a single view and the 18-60 age tag.
-Each label contributed 300 front, 300 side and 300 back views. Crops were
+Flow26 used 7,800 training crops with a single view and the 18-60 age tag.
+Each label contributed 1,300 front, 1,300 side and 1,300 back views. Crops were
 deduplicated at 80 x 160 and downsampled where applicable, then padded
-and normalized for the encoder. Sample balancing sets no visitor quota.
+and normalized for the encoder. Full images and upper 60 percent crops
+were used for separate heads. The three outline profiles use the original
+1,800 examples only. Sample balancing sets no visitor quota.
 
 Open Images | Supervised retail examples
 ----------------------------------------

@@ -61,6 +61,9 @@ def _screen_mode(results):
     modes = {r.get("count_mode", "crossing") for r in results if not r.get("error")}
     if len(modes) > 1:
         raise ValueError("画面出现和过线统计的口径不同，请分别出表。")
+    if len({bool(r.get("moving_only")) for r in results
+            if r.get("count_mode") == "screen" and not r.get("error")}) > 1:
+        raise ValueError("移动行人和全部画面人数的口径不同，请分别出表。")
     return "screen" in modes if modes else any(r.get("count_mode") == "screen" for r in results)
 
 
@@ -86,6 +89,7 @@ class _Row:
     reverse: int | None = None
     breakdown: dict[str, int] = field(default_factory=dict)
     axis: str | None = None
+    moving_only: bool = False
 
     def counts(self):
         return [self.total, self.back, self.female, self.male]
@@ -318,10 +322,11 @@ def _sheet(book, name, title, headers, widths=(), hidden=()):
     return ws
 
 
-def _summary(book, groups, place, date_label, adjust, by_video, stop, screen):
+def _summary(book, groups, place, date_label, adjust, by_video, stop, screen, moving=False):
     legacy = by_video is None
     extra = ADJUSTED + ROLLUP if adjust else []
-    title = " ".join(x for x in (place, date_label, "画面出现人数汇总 · 男、女和未判定均含背面" if screen else "出入流量数据汇总") if x)
+    screen_title = ("移动行人数汇总" if moving else "画面出现人数汇总") + " · 男、女和未判定均含背面"
+    title = " ".join(x for x in (place, date_label, screen_title if screen or moving else "出入流量数据汇总") if x)
     hidden = ("正向", "反向") if screen else ()
     all_rows = [row for _, rows in groups for row in rows]
     directions = MOVEMENT_HEADERS if screen else CROSSING_HEADERS
@@ -338,8 +343,10 @@ def _summary(book, groups, place, date_label, adjust, by_video, stop, screen):
         detail_name = _sheet_name(book, name)
         columns = DETAIL + ["未判定人数", "正向", "反向", "时长（秒）", "来源"]
         # Keep orientation data available to the old-table importer without widening the visible sheet.
-        columns += (ADJUSTED if adjust else []) + directions + facing
+        columns += (ADJUSTED if adjust else []) + directions + facing + (["仅计移动行人"] if moving else [])
         kind = "画面出现人数明细 · 背面人数已计入各类" if screen else "人流数据明细"
+        if moving:
+            kind = "移动行人数明细 · 背面人数已计入各类"
         ws = _sheet(book, detail_name, f"{place} {name} {kind}", columns,
                     [27, 13, 13, 13, 13, 14, 11, 11, 16, 42], (*hidden, *facing))
         stats = _rollup(rows, adjust)
@@ -351,7 +358,8 @@ def _summary(book, groups, place, date_label, adjust, by_video, stop, screen):
             if legacy and row.start and row.start.year <= 1900:
                 stamp = row.start.time().isoformat(timespec="milliseconds")
             _append(ws, [stamp, *row.counts(), row.unknown, row.forward, row.reverse, row.seconds or None,
-                         row.source, *(row.adjusted() if adjust else []), *_breakdown([row], directions + facing)])
+                         row.source, *(row.adjusted() if adjust else []), *_breakdown([row], directions + facing),
+                         *(["是"] if moving else [])])
         _append(ws, ["合计", *stats[1:5], *stats[8:11], stats[0] * 60 if stats[0] else None, "",
                      *(stats[11:15] if adjust else []), *splits, *_breakdown(rows, facing)], "total")
         ws.auto_filter.ref = f"A2:{get_column_letter(len(columns))}{len(rows)+2}"
@@ -400,7 +408,7 @@ def _appearance_sheet(book, groups, screen, legacy):
         append(caption, sum(counts), *counts)
 
 
-def _video_sheets(book, results, by_video, back_direction, stop, screen):
+def _video_sheets(book, results, by_video, back_direction, stop, screen, moving=False):
     headers = ["视频", "状态", "开始时间", "录像秒数", "处理秒数", "解码帧", "分析帧", "总人数", "背面人数",
                "女性人数", "男性人数", "未判定人数"]
     widths = [44, 12, 27, 14, 14, 12, 12, 13, 13, 13, 13, 14]
@@ -418,6 +426,9 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
     directions = MOVEMENT_HEADERS if screen else CROSSING_HEADERS
     headers += directions
     title = "视频处理清单 · 失败文件不计入汇总" + (" · 背面人数已计入各类" if screen else "")
+    if moving:
+        title += " · 只计移动行人"
+        headers += ["跨段去重数", "跨段去重模式"]
     ws = _sheet(book, "视频明细", title, headers, widths)
     for result, rows in zip(results, by_video):
         _check(stop)
@@ -428,8 +439,11 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
         split = stats[8:9] if screen else stats[8:11]
         _append(ws, [result["video"], "完成", result.get("start_time"), result.get("video_seconds"),
                      result.get("processing_seconds"), result.get("decoded_frames"), result.get("processed_frames"),
-                     *stats[1:5], *split, *(result.get(k) for k in keys), len(result.get("events", [])),
-                     *_breakdown(rows, directions)])
+                     *stats[1:5], *split, *(result.get(k) for k in keys),
+                     len(result.get("events", [])) + result.get("stitched_count", 0),
+                     *_breakdown(rows, directions),
+                     *([result.get("stitched_count", 0), {"auto": "自动判断", "continuous": "已确认连续"}.get(
+                         result.get("stitch_mode"), "逐段统计")] if moving else [])])
     ws.auto_filter.ref = f"A2:{get_column_letter(len(headers))}{len(results)+2}"
     extended = screen and any(
         r.get("screen_direction") or any(len(e) > 10 for e in r.get("events", []))
@@ -438,6 +452,8 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
         for r in results if not r.get("error"))
     if screen:
         prefix, title = "出现明细", "画面出现记录 · 同一视频内每条稳定行人轨迹计一次"
+        if moving:
+            title = "移动行人记录 · 同一视频内每条确认移动的行人轨迹计一次"
         labels = SCREEN_LABELS
         headers = ["视频", "计入", "统计方式", "轨迹编号", "代表帧号", "片内秒数", "代表帧时间", "横坐标", "纵坐标",
                    "外观分类", "模型分数", "背面标记", "复核状态", "原始分类"]
@@ -466,7 +482,7 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
             details = []
             if screen:
                 movement, facing, gender = _screen_details(event, label)
-                kind, back, original = "画面出现", int(facing == "back"), []
+                kind, back, original = "移动行人" if moving else "画面出现", int(facing == "back"), []
                 if extended:
                     details = [MOVEMENT[movement], FACING[facing], LABELS[gender]]
             else:
@@ -484,7 +500,7 @@ def _video_sheets(book, results, by_video, back_direction, stop, screen):
         _sheet(book, prefix, "本批次无有效出现记录" if screen else "本批次无有效过线事件", headers)
 
 
-def _notes(book, errors, adjust, back_direction, legacy, screen):
+def _notes(book, errors, adjust, back_direction, legacy, screen, moving=False):
     if errors:
         ws = _sheet(book, "异常记录", "以下输入未纳入统计", ["来源", "原因"], [44, 100])
         for row in errors:
@@ -493,18 +509,23 @@ def _notes(book, errors, adjust, back_direction, legacy, screen):
     _append(ws, ["时间", "汇总的时间列为分钟。流量按总人次除以有效时长计算，合计采用总时长加权。"])
     _append(ws, ["男女比例", "男占比、女占比只以已判定总数为分母。判定覆盖率 = 已判定 ÷ 总数。分母为零时显示 —。"])
     _append(ws, ["比例口径", "采用有效记录的原始计数，未判定不分摊，背面不重复相加。历史修正系数不影响比例。"])
+    if moving:
+        if not legacy:
+            _append(ws, ["跨段去重", "同机位连续切片中接上的轨迹只计一次，保留首次计入的录像与时间，按合并后的净位移分方向。视频明细列出各段扣除的重复数。"])
+        _append(ws, ["总人数", "只计移动行人。以首次确认移动的画面为代表帧。单段内同一轨迹停下或折返仍只计一次。总人数等于男、女和未判定之和。"])
     if legacy:
         _append(ws, ["旧表时长", "优先使用时长（秒）列。缺失时按相邻时间的正间隔中位数估算末行，单行默认 5 分钟。"])
         _append(ws, ["旧表口径", "保留原表背面人数。画面旧表按完整的方向或朝向细分汇总男、女和未判定。若背面单列且没有可靠细分，背面人数并入未判定。"])
         _append(ws, ["方向与朝向", "沿用原表细分列。缺少细分数据或同时包含过线和画面统计时，相关合计留空。"])
     elif screen:
-        _append(ws, ["总人数", "单段录像中每条稳定轨迹计一次，无需跨线。总人数等于男、女和未判定之和。"])
+        if not moving:
+            _append(ws, ["总人数", "单段录像中每条稳定轨迹计一次，无需跨线。总人数等于男、女和未判定之和。"])
         _append(ws, ["背面人数", "背面是身体朝向，已包含在男、女或未判定中。外观证据不足的背面轨迹归入未判定。"])
         _append(ws, ["行进方向", "正向定义指画面中的移动方向，反向与其相反。按轨迹净位移判断，无需过线。无法判断或人工补录计入方向未定。"])
         _append(ws, ["身体朝向", "朝向统计按身体相对镜头的朝向分正面、侧面、背面、朝向未定。按日与按视频是同一批记录的两种分组。"])
         _append(ws, ["细分外观估计", "行进方向和身体朝向分别细分为男、女、未判定，包含背面的外观估计。每套细分之和都等于总人数，不能再加背面人数。"])
         _append(ws, ["外观分类", "按多帧外观估计男、女，无法确定的保留为未判定。识别结果受遮挡、距离和衣着影响。"])
-        _append(ws, ["轨迹", "各段单独跟踪。离开后重新进入、遮挡导致换号、相邻录像重复出现，均有可能重复计数。"])
+        _append(ws, ["轨迹", "各段单独跟踪。离开后重新进入、遮挡导致换号、相邻录像未能接续，均有可能重复计数。"])
         _append(ws, ["范围", "默认统计整幅画面。设置有效区域后只统计区域内行人，排除区域内的目标不计入。"])
         _append(ws, ["时间段", "按录像实际片长累计。按代表帧时间归入当天，未设置起始时间时只保留片内秒数。"])
         _append(ws, ["复核", "修正外观分类时保留身体朝向。出现明细保留原始分类和模型分数。剔除项不参与汇总，人工补录单独标记。"])
@@ -525,6 +546,13 @@ def _notes(book, errors, adjust, back_direction, legacy, screen):
 def _save(groups, results, by_video, output, place, date_label, adjust, back_direction, errors, stop):
     _check(stop)
     screen = _screen_mode(results) if results is not None else False
+    if results is None:
+        scopes = {row.moving_only for _, rows in groups for row in rows}
+        if len(scopes) > 1:
+            raise ValueError("移动行人和其他统计口径不能合并，请分别出表。")
+        moving = True in scopes
+    else:
+        moving = screen and any(r.get("moving_only") and not r.get("error") for r in results)
     path = Path(output)
     if path.suffix.lower() != ".xlsx":
         raise ValueError("请保存为 .xlsx 工作簿。")
@@ -533,11 +561,11 @@ def _save(groups, results, by_video, output, place, date_label, adjust, back_dir
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as tmp:
         temp = Path(tmp.name)
     try:
-        _summary(book, groups, place, date_label, adjust, by_video, stop, screen)
+        _summary(book, groups, place, date_label, adjust, by_video, stop, screen, moving)
         if results is not None:
-            _video_sheets(book, results, by_video, back_direction, stop, screen)
+            _video_sheets(book, results, by_video, back_direction, stop, screen, moving)
         _appearance_sheet(book, groups, screen, results is None)
-        _notes(book, errors, adjust, back_direction, results is None, screen)
+        _notes(book, errors, adjust, back_direction, results is None, screen, moving)
         book.save(temp)
         _check(stop)
         os.replace(temp, path)
@@ -714,7 +742,7 @@ def _legacy_rows(table, source):
         female, male, unknown = _legacy_appearance(total, back, female, male, unknown, breakdown)
         parsed.append(_Row(source, stamp, duration, total, back, female, male, unknown,
                             _number(field("正向"), None), _number(field("反向"), None),
-                            breakdown, field("正向定义")))
+                            breakdown, field("正向定义"), field("仅计移动行人") == "是"))
     parsed.sort(key=lambda r: r.start or datetime.min)
     if "时长（秒）" not in header:
         gaps = [(right.start - left.start).total_seconds() for left, right in zip(parsed, parsed[1:])]

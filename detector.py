@@ -7,9 +7,20 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from ort_local import ort
+from ort_local import ort, prepare_cuda
 
-from prepare_model import DEFAULT_MODEL
+from prepare_model import DEFAULT_MODEL as LIGHT_MODEL
+
+
+# prepare_model builds the lightweight single-class head. The bundled standard
+# detector is exported separately by prepare_alternates.export_yolo.
+DEFAULT_MODEL = LIGHT_MODEL.with_name("yolo26s.onnx")
+BUILTIN_NAMES = {DEFAULT_MODEL: "YOLO26s", LIGHT_MODEL: "YOLO26n"}
+
+
+def detector_name(weights=None):
+    path = Path(weights or DEFAULT_MODEL)
+    return BUILTIN_NAMES.get(path, path.name)
 
 
 def letterbox(frame, width, height):
@@ -47,19 +58,23 @@ def decode(output, transform, frame_shape, threshold):
 
 
 class Detector:
-    def __init__(self, path, device):
+    def __init__(self, path, device, *, profile_prefix=None):
         if device not in {"cpu", "cuda"}:
             raise ValueError("运算设备请选择 CPU 或 CUDA。")
         providers = ["CPUExecutionProvider"]
         if device == "cuda":
-            if "CUDAExecutionProvider" not in ort.get_available_providers():
-                raise RuntimeError("当前环境未安装 GPU 版 ONNX Runtime。请切回 CPU 或按说明安装 CUDA 版。")
+            prepare_cuda()
             providers.insert(0, "CUDAExecutionProvider")
         options = ort.SessionOptions()
         options.intra_op_num_threads = int(os.environ.get("FLOW26_THREADS", min(4, os.cpu_count() or 1)))
+        if profile_prefix is not None:
+            options.enable_profiling = True
+            options.profile_file_prefix = str(profile_prefix)
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
-        if providers[0] not in self.session.get_providers():
+        if self.session.get_providers()[:1] != providers[:1]:
             raise RuntimeError("CUDA 初始化失败，请检查驱动、CUDA 和 cuDNN，或选择 CPU。")
+        if device == "cuda":
+            self.session.disable_fallback()
         inputs, outputs = self.session.get_inputs(), self.session.get_outputs()
         if len(inputs) != 1 or len(outputs) != 1 or inputs[0].type != "tensor(float)":
             raise ValueError("只支持单输入、单输出的 FP32 YOLO 检测模型。")
@@ -93,6 +108,6 @@ def _load(path, device, mtime_ns, size):
 def get_detector(weights=None, device="cpu"):
     path = Path(weights or DEFAULT_MODEL).resolve()
     if not path.is_file():
-        raise FileNotFoundError(f"找不到模型 {path}。请先运行 python prepare_model.py，或选择本地 ONNX 文件。")
+        raise FileNotFoundError(f"找不到行人检测模型 {path}。请恢复对应的模型文件，或选择本地 ONNX 文件。")
     info = path.stat()
     return _load(path, device, info.st_mtime_ns, info.st_size)

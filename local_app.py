@@ -19,7 +19,6 @@ from tkinter import filedialog, messagebox, ttk
 
 import cv2
 from PIL import Image, ImageDraw, ImageTk
-from ort_local import ort
 import storage
 
 
@@ -33,6 +32,36 @@ FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "Noto Sans CJK SC"
 
 
 ACTIVE_MODEL = storage.settings_dir() / "active.json"
+WINDOWS_COUNT = sys.platform == "win32"
+COUNT_DEVICES = {"auto": "自动（优先 NVIDIA GPU）", "cuda": "NVIDIA GPU（CUDA）", "cpu": "CPU"}
+
+
+def count_preference():
+    path = storage.settings_dir() / "count_device.json"
+    try:
+        if path.resolve() == path and path.is_file():
+            choice = json.loads(path.read_text(encoding="utf-8"))["device"]
+            if choice in COUNT_DEVICES:
+                return choice
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        pass
+    return "auto"
+
+
+def _probe_count_device(weights):
+    from count_gpu import probe
+    return probe(weights)
+
+
+def _detect_device(weights, result):
+    # Keep Tk objects on the main thread even if the window closes during a probe.
+    try:
+        info = _probe_count_device(weights)
+        if info["device"] not in ("cpu", "cuda") or not info["name"] or not info["reason"]:
+            raise ValueError("计数设备检测无有效结果。")
+    except Exception as exc:
+        info = dict(device="cpu", name="CPU", reason=f"GPU 检测失败。{exc}")
+    result.put(info)
 
 
 def remember_model(path):
@@ -50,7 +79,7 @@ def remember_model(path):
 
 
 def previous_model():
-    """Return whether a known-good previous choice exists. None means the bundled n model."""
+    """Return whether a known-good previous choice exists. None means the current bundled default."""
     from training_state import digest
     try:
         config = json.loads(ACTIVE_MODEL.read_text(encoding="utf-8"))
@@ -109,12 +138,19 @@ def read_first(path):
 
 from batch_flow import list_videos, run_batch, worker_count
 from crossing import _contains, _edges, validate_gate
+from detector import detector_name
 from save_report import ReportDraft, SaveDialog
 from presence import empty_motion
 
 
 AXES = {"↓ 向下": "down", "↑ 向上": "up", "→ 向右": "right", "← 向左": "left"}
 LABELS = {"forward": "正向", "reverse": "反向", "unknown": "方向未定"}
+STITCH_MODES = {"自动判断": "auto", "已确认连续": "continuous", "逐段统计": "off"}
+STITCH_HINTS = {
+    "auto": "根据文件名判断时间是否连续，时间不明则分开统计。",
+    "continuous": "缺少时间时，请确认同机位录像按列表顺序连续。",
+    "off": "每段单独统计，交界处的同一人可能重复计入。",
+}
 
 
 def update_directions(totals, previous, current, screen):
@@ -368,7 +404,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.logo = apply_icon(root)
-        root.title("Flow26    |    本地客流工作台    2.4.2")
+        root.title("Flow26    |    本地客流工作台    2.4.3")
         width = min(1440, root.winfo_screenwidth()-34)
         root.geometry(f"{width}x{min(880, root.winfo_screenheight()-84)}")
         root.minsize(955, 605)
@@ -382,7 +418,12 @@ class App:
         self.messages = Queue()
         self.exclusion = []
         self.count_mode = tk.StringVar(value="screen")
+        self.moving_only = tk.BooleanVar(value=True)
+        self.run_moving_only = None
+        self.stitch_mode = tk.StringVar(value="自动判断")
+        self.run_stitch_mode = None
         self.mode = tk.StringVar(value="有效区")
+        self.run_axis = None
         self.run_mode = None
         self.custom = tk.BooleanVar()
         self.recursive = tk.BooleanVar(value=True)
@@ -435,32 +476,59 @@ class App:
         self.stride = self.field(panel, "帧间隔", "1")
         self.confirm = self.field(panel, "连续确认帧", "2")
         self.threshold = self.field(panel, "男女判断阈值", "0.70")
-        self.check(panel, "估计男女类别", self.classify)
+        classification = ttk.Frame(panel)
+        classification.pack(fill="x")
+        self.check(classification, "估计男女类别", self.classify, side="left")
+        ttk.Label(classification, text="关闭后均计入未判定", foreground=MUTED,
+                  font=(FONT, -13)).pack(side="right")
         self.cross_options = ttk.Frame(panel)
         self.anchor = self.field(self.cross_options, "过线位置", "脚点", ["脚点", "框中心"])
         self.margin = self.field(self.cross_options, "缓冲带（像素）", "5")
         self.rearm = self.field(self.cross_options, "折返间隔（秒）", "0.8")
         self.screen_options = ttk.Frame(panel)
-        self.hint(self.screen_options, "同一条轨迹每段只计一次。按起点到终点的位移判断方向。")
-        self.hint(self.screen_options, "累计人数 = 男 + 女 + 未判定。背面已计入这三项，不要重复相加。")
-        self.hint(panel, "关闭分类或外观置信度不足时会显示未判定。未判定仍计入总数，可在“复核与修正”中筛选。")
-        devices = ["CPU"] + (["CUDA"] if "CUDAExecutionProvider" in ort.get_available_providers() else [])
-        self.device = self.field(models, "计数设备", "CPU", devices)
-        self.hint(models, "此设备仅用于客流检测。训练会自动测试 NVIDIA 显卡并优先使用可用显卡。")
-        self.model = ttk.Label(models, text="行人检测 · Flow26n", wraplength=264, font=(FONT, -14, "bold"))
-        self.model.pack(anchor="w", pady=8)
+        self.stitch_options = ttk.Frame(self.screen_options)
+        ttk.Label(self.stitch_options, text="跨段去重").pack(side="left")
+        self.stitch_box = ttk.Combobox(self.stitch_options, textvariable=self.stitch_mode,
+                                       values=list(STITCH_MODES), state="readonly", width=12)
+        self.stitch_box.pack(side="right", ipady=3)
+        self.stitch_box.bind("<<ComboboxSelected>>", lambda event: self.enable_controls())
+        self.stitch_hint = ttk.Label(self.screen_options, font=(FONT, -13), foreground=MUTED, wraplength=324)
+        self.stitch_hint.pack(anchor="w", pady=4)
+        self.device_check = self.device_result = self.pending_batch = None
+        self.run_device = ""
+        self.device = tk.StringVar(value=COUNT_DEVICES[count_preference()])
+        row = ttk.Frame(models)
+        row.pack(fill="x", pady=3)
+        ttk.Label(row, text="计数设备").pack(side="left")
+        self.device_box = ttk.Combobox(row, textvariable=self.device, width=24, state="readonly",
+                                      values=list(COUNT_DEVICES.values()))
+        self.device_box.pack(side="right", ipady=3)
+        self.device_box.bind("<<ComboboxSelected>>", self.select_device)
+        self.controls.append(self.device_box)
+        row = ttk.Frame(models)
+        row.pack(fill="x", pady=3)
+        self.probe_button = self.button(row, "重新检测", lambda: self.check_device(force=True))
+        self.probe_button.configure(style="Small.TButton", width=0)
+        self.probe_button.pack(side="right")
+        self.device_status = ttk.Label(row, font=(FONT, -13), wraplength=243, foreground=MUTED)
+        self.device_status.pack(side="left", fill="x", expand=True)
+        self.tabs.bind("<<NotebookTabChanged>>", lambda event: self.inspect_device())
+        self.model = ttk.Label(models, wraplength=264, font=(FONT, -14, "bold"))
+        self.model.pack(anchor="w", pady=3)
         row = ttk.Frame(models)
         row.pack(fill="x")
         self.button(row, "选择 ONNX", self.choose_model).pack(side="left")
         self.button(row, "恢复默认", self.reset_model).pack(side="left", padx=6)
-        self.hint(models, "可保存有效区、排除区和计数线。同机位的录像按分辨率缩放。")
+        ttk.Label(models, text="有效区、排除区和计数线可随分辨率缩放。", foreground=MUTED,
+                  font=(FONT, -13)).pack(anchor="w", pady=(7, 0))
         row = ttk.Frame(models)
         row.pack(fill="x", pady=6)
         self.button(row, "保存机位", lambda: self.preset(True)).pack(side="left")
         self.button(row, "加载机位", lambda: self.preset(False)).pack(side="left", padx=6)
         self.example_btn = self.button(models, "加载商场通道示例", lambda: self.preset(False, example=True))
         self.example_btn.pack(anchor="w")
-        self.hint(models, "默认编辑整批共享的机位。双击队列中的某段，勾选“单独设置”可仅为这段录像调整。")
+        ttk.Label(models, text="默认整批共用。双击录像可“单独设置”。", foreground=MUTED,
+                  font=(FONT, -13)).pack(anchor="w", pady=(5, 0))
         main = ttk.Frame(root)
         root.bind("<Configure>", self.resize_layout, add="+")
         main.pack(fill="both", expand=True, padx=16, pady=(0, 12))
@@ -475,6 +543,7 @@ class App:
         ttk.Label(self.axis_bar, text="正向", foreground=MUTED, font=(FONT, -13)).pack(side="left", padx=(14, 6))
         self.axis = ttk.Combobox(self.axis_bar, values=list(AXES), state="readonly", width=7)
         self.axis.current(0)
+        self.axis.bind("<<ComboboxSelected>>", lambda event: self.enable_controls())
         self.controls.append(self.axis)
         self.axis.pack(side="left", ipady=2)
         for index, label in ((1, "模型与机位"), (0, "统计设置")):
@@ -485,6 +554,9 @@ class App:
         self.title.pack(fill="x", pady=(1, 8))
         info = ttk.Frame(main)
         info.pack(side="bottom", fill="x", pady=(8, 0))
+        self.motion_check = ttk.Checkbutton(info, text="只计移动行人", variable=self.moving_only,
+                                            command=self.enable_controls)
+        self.controls.append(self.motion_check)
         self.rule = ttk.Label(info, foreground=MUTED, font=(FONT, -13))
         self.rule.pack(side="left")
         self.parallel_label = ttk.Label(info, foreground=MUTED, text="并行进程 · 自动", font=(FONT, -13))
@@ -524,8 +596,7 @@ class App:
         self.import_folder.configure(style="Go.TButton", width=13)
         self.explain_controls()
         self.change_count_mode()
-        if (active := last_model()):
-            self.use_model(active, remember=False)
+        self.use_model(last_model(), remember=False)
 
     def header(self, root):
         from app_menu import SettingsMenu
@@ -546,7 +617,7 @@ class App:
             btn = self.button(header, label, command)
             btn.configure(width=0, style="Nav.TButton")
             btn.pack(side="right", padx=(5, 0))
-        self.current_model = ttk.Label(header, text="YOLO26n", width=4,
+        self.current_model = ttk.Label(header, width=4,
                                        font=(FONT, -13), foreground=MUTED)
         self.current_model.pack(side="left", expand=True, fill="x", padx=12)
         divider(root)
@@ -609,10 +680,11 @@ class App:
             "男女模型": "导入和管理已确认的分类照片，训练或更换分类模型。",
             "合并旧表": "把多份已有报表合并成一份 Excel，无需重跑视频。",
             "学习中心": "查看新旧模型的验证结果，管理正在使用的行人模型。",
-            "画面人数": "统计整段视频中出现的行人。同一条轨迹只计一次，无需画线。",
+            "画面人数": "默认只计移动行人。每条轨迹只计一次，无需画线。",
+            "只计移动行人": "固定 RGB 机位，至少 3 帧有效检测且有横向或纵向位移。停下不重计，未判定也计入。",
             "过线计数": "只统计穿越计数线的人次。一个人折返时可以再次计入。",
             "统计设置": "调整检测置信度、并行进程和连续确认帧数等参数。",
-            "模型与机位": "更换行人检测模型，或保存、加载机位与区域设置。",
+            "模型与机位": "选择 CPU 或 NVIDIA GPU，检测显卡，更换模型或保存机位设置。",
             "选择文件夹": "导入文件夹里的录像。勾选“含子目录”还会读取下级文件夹。",
             "选择视频": "导入单段或多段录像。按住 Ctrl 或 Shift 可多选。",
             "含子目录": "在下次选择文件夹时生效。取消勾选则只读取当前目录。",
@@ -642,7 +714,7 @@ class App:
             tip.configure(text=text)
             tip.place(x=0, y=0, relwidth=1, relheight=1)
 
-        targets = {self.axis: "选择画面中算作正向的移动方向。短轨迹和静止目标可能显示方向未定。",
+        targets = {self.axis: "按行人框中心从起点到终点的位移分组，与脸朝哪边无关。选向下时，下为正、上为反。横穿或折返回原处可能方向未定。",
                    self.help: "调整统计与模型设置，按 F1 查看说明，或检查软件更新。",
                    self.action: "勾选录像后开始批量统计。全部处理结束后统一保存报表。"}
         for widget in [*self.controls, self.data_folder, self.review, self.export, self.folder]:
@@ -767,10 +839,10 @@ class App:
             pane.pack_forget()
         (self.screen_options if self.screen else self.cross_options).pack(fill="x")
         self.axis_bar.pack_forget()
+        self.motion_check.pack_forget()
         if self.screen:
             self.axis_bar.pack(side="left")
-        self.rule.configure(text="男、女、未判定已含背面。可在“复核与修正”中筛选。"
-                            if self.screen else "未判定计入总数，可在“复核与修正”中筛选。")
+            self.motion_check.pack(side="left", before=self.rule, padx=(0, 12))
         self.example_btn.configure(text="加载右侧橱窗排除示例" if self.screen else "加载商场通道示例")
         for tile in self.tiles.values():
             tile.pack_forget()
@@ -833,6 +905,97 @@ class App:
         self.options_window.grab_release()
         self.options_window.withdraw()
         self.parallel_label.configure(text="并行进程 · " + ("自动" if self.workers.get()=="0" else self.workers.get()))
+
+    def count_choice(self):
+        return next(key for key, label in COUNT_DEVICES.items() if label == self.device.get())
+
+    def select_device(self, event=None):
+        try:
+            path = storage.ensure_settings() / "count_device.json"
+            if path.resolve() != path:
+                raise ValueError("请勿使用链接文件保存计数设备。")
+            _save_json(path, {"device": self.count_choice()})
+        except (OSError, ValueError, RuntimeError) as exc:
+            messagebox.showwarning("仅本次生效", f"无法保存计数设备。{exc}", parent=self.options_window)
+        self.inspect_device()
+
+    def inspect_device(self):
+        if self.tabs.index("current") != 1:
+            return
+        if self.count_choice() != "cpu" and self.device_result is None and WINDOWS_COUNT:
+            self.check_device()
+        else:
+            self.show_device()
+
+    def show_device(self):
+        choice, result = self.count_choice(), self.device_result
+        if self.device_check is not None:
+            text = "正在试运行当前模型，首次可能需要几分钟…"
+        elif choice == "cpu":
+            text = "已选 CPU"
+            if result:
+                text += "。可用显卡 " + result["name"] if result["device"] == "cuda" else "。" + result["reason"]
+        elif result is None:
+            text = "开始前试运行当前模型。" if WINDOWS_COUNT else "默认使用 CPU。可点击重新检测。"
+        elif result["device"] == "cuda":
+            text = "CUDA 可用 · " + result["name"]
+        else:
+            text = ("自动使用 CPU。" if choice == "auto" else "GPU 不可用。") + result["reason"]
+        # Bound long driver errors to two lines at minimum window size.
+        if len(text) > 32 and result and result["device"] != "cuda":
+            self.device_status.configure(text=text[:22] + "… 查看详情", cursor="hand2", foreground="#2157a4")
+            self.device_status.bind("<Button-1>", lambda e: messagebox.showinfo(
+                "计数设备", text, parent=self.options_window))
+        else:
+            self.device_status.unbind("<Button-1>")
+            self.device_status.configure(text=text, cursor="",
+                                         foreground="#147454" if text.startswith("CUDA 可用") else MUTED)
+
+    def check_device(self, force=False):
+        if self.device_check is not None:
+            return
+        if not force and not WINDOWS_COUNT:
+            if self.device_result is None:
+                self.device_result = dict(device="cpu", name="CPU", reason="当前平台未自动试算 GPU。")
+            self.device_ready()
+            return
+        results = self.device_check = Queue()
+        self.probe_button.state(["disabled"])
+        self.show_device()
+        threading.Thread(target=_detect_device, args=(self.weights, results), daemon=True).start()
+
+        def poll_probe():
+            if self.device_check is not results:
+                return
+            try:
+                self.device_result = results.get_nowait()
+            except Empty:
+                self.root.after(70, poll_probe)
+                return
+            self.device_check = None
+            self.device_ready()
+        self.root.after(50, poll_probe)
+
+    def device_ready(self):
+        self.show_device()
+        if not self.running:
+            self.probe_button.state(["!disabled"])
+        if self.pending_batch is None:
+            return
+        options = self.pending_batch
+        self.pending_batch = None
+        self.running = False
+        self.enable_controls()
+        result = self.device_result
+        self.status.configure(text="已检测 " + result["name"] if result["device"] == "cuda"
+                              else "显卡未通过试算。" + result["reason"])
+        if self.count_choice() == "cuda" and result["device"] != "cuda":
+            messagebox.showerror("无法使用 NVIDIA GPU", result["reason"] +
+                                 "\n请在“模型与机位”中重新检测，或选择自动、CPU。", parent=self.root)
+            return
+        options["device"] = result["device"]
+        if self.may_replace_results():
+            self.launch(options)
 
     def queue_click(self, event):
         item = self.table.identify_row(event.y)
@@ -956,13 +1119,21 @@ class App:
         open_training(self.root, self.use_model, self.weights)
 
     def use_model(self, path, remember=True):
+        # A previous model's late CUDA test cannot approve this one.
+        self.device_result = self.device_check = None
+        self.probe_button.state(["!disabled"])
         self.weights = path
-        name = "Flow26n  ·  行人专用"
+        name = detector_name(path)
         if path:
             p = Path(path)
-            name = f"训练版 · {p.parents[2].name[:15]}" if p.name == "best.onnx" and len(p.parents) > 2 else p.name
-        self.model.configure(text=name)
-        self.current_model.configure(text=name if path else "YOLO26n")
+            if p.name == "best.onnx" and len(p.parents) > 2:
+                name = f"训练版 · {p.parents[2].name[:15]}"
+        self.model.configure(text=f"行人检测 · {name}")
+        self.current_model.configure(text=name)
+        self.show_device()
+        if self.pending_batch is not None:
+            self.toggle()
+        self.inspect_device()
         if remember:
             try:
                 remember_model(path)
@@ -1024,10 +1195,16 @@ class App:
         self.output = path
         if not review:
             self.original_output = path
-        bad = sum(bool(r.get("error")) for r in self.results)
-        self.status.configure(text=f"已保存{'复核表' if review else '报表'}    成功 {len(self.results)-bad} 段，"
-                                   f"失败 {bad} 段    ·    {path.name}")
+        self.status.configure(text=f"已保存{'复核表' if review else '报表'}    {self.batch_summary()}    ·    {path.name}")
         self.enable_controls()
+
+    def batch_summary(self):
+        bad = sum(bool(r.get("error")) for r in self.results)
+        stitched = sum(r.get("stitched_count", 0) for r in self.results)
+        checked = any("stitched_count" in r for r in self.results)
+        suffix = f"，跨段去重 {stitched} 条" if checked else ""
+        device = self.run_device + " · " if self.run_device else ""
+        return f"{device}成功 {len(self.results)-bad} 段，失败 {bad} 段{suffix}"
 
     def save_review(self, parent, rows, draft):
         from dataclasses import replace
@@ -1081,6 +1258,8 @@ class App:
         if not self.may_replace_results():
             return
         self.source_root = Path(folder).absolute() if folder else None
+        if self.videos and self.stitch_mode.get() == "已确认连续":
+            self.stitch_mode.set("自动判断")
         self.report_dialog = self.original_output = None
         self.videos, self.results, self.progress, self.output = files, [], {}, None
         self.run_indices, self.run_videos = [], []
@@ -1088,6 +1267,7 @@ class App:
         self.first, self.video = first, p
         self.overrides.clear()
         self.custom.set(False)
+        self.run_axis = None
         self.run_mode = None
         self.mode.set("有效区" if self.screen else "计数线")
         self.reset_editor()
@@ -1360,9 +1540,14 @@ class App:
         self.edit_tip()
         self.hover(event)
 
+    def effective_stitch_mode(self):
+        return STITCH_MODES[self.stitch_mode.get()] if self.screen and self.moving_only.get() else "off"
+
     def enable_controls(self):
         for widget in self.controls:
             widget.state(["disabled" if self.running else "!disabled"])
+        if self.device_check is not None:
+            self.probe_button.state(["disabled"])
         for button in self.edit_buttons:
             button.state(["disabled" if self.running or not self.video else "!disabled"])
         if self.video and not self.running:
@@ -1383,8 +1568,34 @@ class App:
         for widget in (self.review, self.export):
             widget.state(["!disabled" if self.results and not self.running else "disabled"])
         self.export.configure(style="Go.TButton" if self.results and not self.output else "TButton")
-        self.review.configure(text="复核与修正" if not self.results or self.run_mode == self.count_mode.get()
-                             else "复核上次结果")
+        stitch = self.effective_stitch_mode()
+        if self.screen and self.moving_only.get():
+            self.stitch_options.pack(before=self.stitch_hint, fill="x", pady=3)
+            self.stitch_box.state(["disabled" if self.running else "!disabled"])
+            self.stitch_hint.configure(text=STITCH_HINTS[stitch])
+        else:
+            self.stitch_options.pack_forget()
+            self.stitch_box.state(["disabled"])
+            self.stitch_hint.configure(text="每段分别统计。勾选“只计移动行人”可设置跨段去重。")
+        screen_run = self.screen and self.run_mode == "screen"
+        motion_changed = screen_run and self.run_moving_only != self.moving_only.get()
+        stitch_changed = screen_run and self.run_stitch_mode is not None and self.run_stitch_mode != stitch
+        direction = AXES[self.axis.get()]
+        axis_changed = screen_run and self.run_axis is not None and direction != self.run_axis
+        directions = {"down": "向下为正，向上为反", "up": "向上为正，向下为反",
+                      "right": "向右为正，向左为反", "left": "向左为正，向右为反"}
+        if axis_changed:
+            self.rule.configure(text=directions[direction] + "，需重新统计。", foreground=INK)
+        elif motion_changed:
+            scope = "仅移动行人" if self.run_moving_only else "含静止行人"
+            self.rule.configure(text=f"上次{scope}，改动需重新统计。", foreground=INK)
+        elif stitch_changed:
+            self.rule.configure(text="跨段去重已更改，需重新统计。", foreground=INK)
+        else:
+            self.rule.configure(text=directions[direction] + "，按起终点判断。" if self.screen else
+                                "未判定计入总数，可在“复核与修正”中筛选。", foreground=MUTED)
+        previous = self.results and (self.run_mode != self.count_mode.get() or motion_changed or stitch_changed or axis_changed)
+        self.review.configure(text="复核上次结果" if previous else "复核与修正")
         self.canvas.configure(cursor="arrow" if self.running else ("crosshair" if self.video else "hand2"))
 
     def set_counts(self, forward, reverse, male=0, female=0, unknown=0, back=0, *, reset=True):
@@ -1475,9 +1686,13 @@ class App:
         if not (0 < confidence <= 1 and stride >= 1 and 0 <= margin <= 1000 and 0.5 <= threshold <= 1
                 and 1 <= confirm <= 60 and 0 <= rearm <= 3600 and 0 <= workers <= 16):
             raise ValueError("进程数 0–16，帧间隔至少 1，确认 1–60 帧，男女阈值 0.5–1。请核对参数。")
-        selected = [path for i,path in enumerate(self.videos) if i in self.checked]
+        indices = [i for i in range(len(self.videos)) if i in self.checked]
+        selected = [self.videos[i] for i in indices]
         if not selected:
             raise ValueError("请在右侧待测列表中勾选视频。")
+        # Breaks are offsets in the selected list, not row numbers in the original queue.
+        breaks = [i for i in range(1, len(indices)) if indices[i] != indices[i-1] + 1]
+
         def effective(gate):
             return dict(gate, line=[]) if self.screen else dict(gate, exclude_roi=[])
         default = effective(self.default_gate)
@@ -1496,13 +1711,24 @@ class App:
         if self.classify.get():
             get_classifier(model)
         return dict(videos=selected, root=self.source_root, count_mode=self.count_mode.get(), **default,
+                    moving_only=self.screen and self.moving_only.get(),
+                    stitch_mode=self.effective_stitch_mode(), stitch_breaks=breaks,
                     overrides=custom, weights=self.weights, screen_direction=AXES[self.axis.get()],
-                    workers=workers, device=self.device.get().lower(),
+                    workers=workers, device=self.count_choice(),
                     confidence=confidence, skip_frames=stride, margin=margin, confirm_frames=confirm,
                     rearm_seconds=rearm, anchor="foot" if not self.screen and self.anchor.get()=="脚点" else "center",
                     classify=self.classify.get(), attribute_model=str(model), attribute_threshold=threshold)
 
     def toggle(self):
+        if self.pending_batch is not None:
+            self.pending_batch = None
+            self.running = False
+            if self.closing:
+                self.root.destroy()
+                return
+            self.enable_controls()
+            self.status.configure(text="已取消启动。")
+            return
         if self.running:
             self.stop.set()
             self.action.state(["disabled"])
@@ -1513,13 +1739,23 @@ class App:
         except Exception as exc:
             messagebox.showerror("设置有误", f"{exc}\n请检查统计参数和绘制区域。", parent=self.root)
             return
-        if self.may_replace_results():
+        if options["device"] != "cpu":
+            self.pending_batch = options
+            self.running = True
+            self.enable_controls()
+            self.action.configure(text="取消启动")
+            self.status.configure(text="正在检测 NVIDIA GPU，首次试算可能需要几分钟…")
+            self.check_device()
+        elif self.may_replace_results():
             self.launch(options)
 
     def launch(self, options):
         self.draft = self.draft.next_batch()
         self.report_dialog = self.original_output = None
+        self.run_axis = options.get("screen_direction")
         self.run_mode = options["count_mode"]
+        self.run_moving_only = options["moving_only"]
+        self.run_stitch_mode = options["stitch_mode"]
         self.run_videos = list(options["videos"])
         index = {p: i for i,p in enumerate(self.videos)}
         self.run_indices = [index[path] for path in self.run_videos]
@@ -1539,7 +1775,10 @@ class App:
         self.enable_controls()
         self.action.configure(text="停止全部任务", style="Stop.TButton")
         self.parallel = worker_count(len(self.run_videos), options["workers"], options["device"])
-        self.status.configure(text=f"启动 {self.parallel} 个进程…")
+        self.run_device = "CUDA" if options["device"] == "cuda" else "CPU"
+        if options["device"] == "cpu" and self.count_choice() == "auto":
+            self.run_device = "CPU（自动回退）"
+        self.status.configure(text=f"{self.run_device} · 启动 {self.parallel} 个进程…")
         self.last_preview = self.last_rotate = 0.
         self.preview_index = -1
         options["stop"] = self.stop
@@ -1567,7 +1806,7 @@ class App:
         self.queue_stats()
         if self.table.selection() == (str(i),):
             self.row_details()
-        self.status.configure(text=f"{self.parallel} 个进程    已处理 {data['completed']} / {len(self.run_videos)}    {data['video']}")
+        self.status.configure(text=f"{self.run_device} · {self.parallel} 个进程    已处理 {data['completed']} / {len(self.run_videos)}    {data['video']}")
         now = time.monotonic()
         if pic is not None and now-self.last_preview >= .10:
             if self.preview_index != i:
@@ -1616,10 +1855,8 @@ class App:
         self.render()
         self.enable_controls()
         if kind == "done":
-            bad = sum(bool(r["error"]) for r in self.results)
             self.bar["value"] = 100
-            self.status.configure(text=f"检测完成    成功 {len(self.results)-bad} 段，失败 {bad} 段"
-                                       "    ·    尚未保存，点击“保存报表”继续")
+            self.status.configure(text=f"检测完成    {self.batch_summary()}    ·    尚未保存")
             self.save_report()
         elif kind == "cancelled":
             self.status.configure(text="任务已停止，已保存的报表不受影响。")

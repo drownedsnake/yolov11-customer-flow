@@ -47,17 +47,30 @@ def embedding(crop):
     return out / norm
 
 
+def upper_crop(image):
+    """Use the visible upper region without stretching the crop or inventing detail."""
+    return image[:max(1, round(image.shape[0] * .60)), :]
+
+
 @lru_cache(maxsize=1)
 def parameters():
     head = json.loads(HEAD.read_text(encoding="utf8"))
-    weight = np.asarray(head["weight"], dtype=np.float64)
-    bias = float(head["bias"])
-    if (head["encoder_sha256"] != SHA or head["positive"] != "male" or
-            weight.shape != (512,) or not np.isfinite(weight).all() or not np.isfinite(bias)):
+    if head.get("schema") != 2 or head["encoder_sha256"] != SHA or head["positive"] != "male":
         raise ValueError("视频分类参数不匹配，请使用完整安装包。")
-    return weight, bias
+    weights = np.asarray([head["weight"], head["upper_weight"]], dtype=np.float64)
+    biases = np.asarray([head["bias"], head["upper_bias"]], dtype=np.float64)
+    if (weights.shape != (2, 512) or biases.shape != (2,) or
+            not np.isfinite(weights).all() or not np.isfinite(biases).all()):
+        raise ValueError("视频分类参数不完整，请使用完整安装包。")
+    return weights, biases
 
 
 def logits(images):
-    weight, bias = parameters()
-    return np.array([embedding(image) @ weight + bias for image in images])
+    # Both estimates come from one observation. They never count as two votes.
+    weights, biases = parameters()
+    scores = []
+    for image in images:
+        full = embedding(image) @ weights[0] + biases[0]
+        upper = embedding(upper_crop(image)) @ weights[1] + biases[1]
+        scores.append(.75 * full + .25 * upper)
+    return np.asarray(scores, np.float64)

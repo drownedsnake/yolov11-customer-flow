@@ -1,8 +1,10 @@
-"""Reproduce the Flow26 2.4.2 video head offline. No downloads or changes to active models.
+"""Reproduce the dual-scale video head offline. No downloads or changes to active models.
 
 From the project root, with NumPy 2.2.6, SciPy 1.18.1, scikit-learn 1.10.0:
   python windows/fit_retail.py --features FEATURES --tracks METADATA --output reproduced.json
-The fit uses a single BLAS thread. The feature directory contains:
+The fit uses a single BLAS thread. The feature directory contains full/ and
+upper/ subdirectories. Each contains pa-more.npz (6,000 additional crops in
+deterministic rank order, keys x/y/index) and the following arrays:
   pa-train{0,1,2}.npz and shop.npz, each with x[N,512] float32 unit embeddings and
   y[N] (1=male, 0=female). PA archives also contain index[N] (source file names).
   baseline-train.npy and extra-train.npy, float32 arrays [N,3,512] padded with zeros.
@@ -52,7 +54,7 @@ def digest(lines):
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
-def pa_features(data, cache, extract=None):
+def pa_features(data, cache, extract=None, *, extra=False, exclude=()):
     import pyarrow.parquet as pq
     mall = json.loads((data / "malltrain.json").read_bytes())
     heights = {r["image_id"]: r["height"] for r in mall["frames"]}
@@ -69,13 +71,13 @@ def pa_features(data, cache, extract=None):
             if (r["split"] != "train" or r["Age18-60"] != 1 or r["AgeLess18"] or
                     r["AgeOver60"] or sum(r[v] for v in views) != 1):
                 continue
-            key = digest(["flow242:" + r["image_name"]])
-            if int(key[:8], 16) % 30 == 0:
+            key = digest([("flow243:" if extra else "flow242:") + r["image_name"]])
+            if int(key[:8], 16) % (5 if extra else 30) == 0:
                 items.append((key, r))
-    seen, counts, rows = set(), Counter(), []
+    seen, counts, rows = set(exclude), Counter(), []
     for key, r in sorted(items):
         y, v = 1-r["Female"], next(v for v in views if r[v] == 1)
-        if counts[y, v] >= 300:
+        if counts[y, v] >= (1000 if extra else 300):
             continue
         im = cv2.imdecode(np.frombuffer(r["image"]["bytes"], np.uint8), cv2.IMREAD_COLOR)
         h, w = im.shape[:2]
@@ -88,9 +90,14 @@ def pa_features(data, cache, extract=None):
         if target < h:
             im = cv2.resize(im, (max(20, round(w*target/h)), target), interpolation=cv2.INTER_AREA)
         rows.append((head.embedding(im) if extract is None else extract(im, v), y, r["image_name"]))
+    if extra:
+        x, y, names = zip(*rows)
+        np.savez(cache / "pa-more.npz", x=x, y=y, index=names)
+        return seen
     for i in range(3):
         x, y, names = zip(*rows[i::3])
         np.savez(cache / f"pa-train{i}.npz", x=x, y=y, index=names)
+    return seen
 
 
 def retail_boxes(folder):
@@ -123,7 +130,7 @@ def retail_boxes(folder):
     return people
 
 
-def shop_features(folder, cache):
+def shop_features(folder, cache, embed=head.embedding):
     seen, x, y = set(), [], []
     for key, row in retail_boxes(folder).items():
         if len(key) != 16 or any(c not in "0123456789abcdef" for c in key):
@@ -139,7 +146,7 @@ def shop_features(folder, cache):
             if h < 36 or w < 20 or not 1.15 <= h/w <= 5.5 or sig in seen:
                 continue
             seen.add(sig)
-            x.append(head.embedding(crop))
+            x.append(embed(crop))
             y.append(int(label == "male"))
     np.savez(cache / "shop.npz", x=x, y=y)
 
@@ -189,7 +196,7 @@ def top_crops(folder, clip, labels):
     return {k: best[k] if hits[k] >= 2 else [] for k in labels}
 
 
-def jaad_features(folder, cache):
+def jaad_features(folder, cache, embed=head.embedding):
     ids = (folder / "split_ids/default/train.txt").read_text().split()
     labels = {}
     for clip in ids:
@@ -206,7 +213,7 @@ def jaad_features(folder, cache):
             for key, target in labels[clip].items():
                 z = np.zeros((3, 512), np.float32)
                 for j, (_, crop) in enumerate(picks[key]):
-                    z[j] = head.embedding(crop)
+                    z[j] = embed(crop)
                 rows.append(dict(clip=clip, track=key, target=target, best=[[q] for q, _ in picks[key]]))
                 vectors.append(z)
         np.save(cache / (prefix + "-train.npy"), vectors)
@@ -216,9 +223,14 @@ def jaad_features(folder, cache):
 def generate(data, cache):
     cv2.setNumThreads(1)
     cache.mkdir(parents=True, exist_ok=False)
-    pa_features(data, cache)
-    shop_features(data / "oi", cache)
-    jaad_features(data / "jaad", cache)
+    for key, embed in (("full", head.embedding),
+                       ("upper", lambda crop: head.embedding(head.upper_crop(crop)))):
+        region = cache / key
+        region.mkdir()
+        seen = pa_features(data, region, lambda im, _: embed(im))
+        pa_features(data, region, lambda im, _: embed(im), extra=True, exclude=seen)
+        shop_features(data / "oi", region, embed)
+        jaad_features(data / "jaad", region, embed)
 
 
 def source(folder, tracks):
@@ -231,6 +243,11 @@ def source(folder, tracks):
             names.extend(shard["index"])
     if digest(names) != "699d9676e54429d837f55e34f286100d62d86fa819112a7f1dc1ef5f04502b8c":
         raise ValueError("Unexpected PA train selection or order")
+    with np.load(folder / "pa-more.npz", allow_pickle=False) as more:
+        if digest(more["index"]) != "a8e45c2d13177b9595446e70c371ae655bf470911fac8192cea58856d3ab8009":
+            raise ValueError("Unexpected additional PA training split")
+        xs.append(more["x"])
+        ys.append(more["y"])
     groups = [(np.concatenate(xs), np.concatenate(ys))]
     with np.load(folder / "shop.npz", allow_pickle=False) as shop:
         groups.append((shop["x"], shop["y"]))
@@ -262,8 +279,8 @@ def fit(groups):
     from threadpoolctl import threadpool_limits
     xs, ys, weights = [], [], []
     # PA crops, retail photos, then one vector per usable JAAD track.
-    sizes = ((1800, 900), (189, 109), (160, 70))
-    for (x, y), factor, (n, positive) in zip(groups, (1, 2, 6), sizes, strict=True):
+    sizes = ((7800, 3900), (189, 109), (160, 70))
+    for (x, y), factor, (n, positive) in zip(groups, (1, 6, 18), sizes, strict=True):
         if (x.shape != (n, 512) or y.shape != (n,) or not np.isfinite(x).all()
                 or not np.isin(y, [0, 1]).all() or y.sum() != positive):
             raise ValueError("Training features, labels or source counts do not match")
@@ -300,7 +317,9 @@ def main():
         if args.cache:
             parser.error("--cache is only for raw extraction")
         folder = args.features
-    params = fit(source(folder, args.tracks or folder))
+    params = fit(source(folder / "full", args.tracks or folder / "full"))
+    upper = fit(source(folder / "upper", args.tracks or folder / "upper"))
+    params.update(schema=2, upper_weight=upper["weight"], upper_bias=upper["bias"])
     with args.output.open("x", encoding="utf8", newline="\n") as out:
         out.write(json.dumps(params, separators=(",", ":"), allow_nan=False) + "\n")
     print("SHA-256", hashlib.sha256(args.output.read_bytes()).hexdigest())

@@ -74,7 +74,7 @@ def main():
     parser.add_argument("--anchor", choices=["center", "foot"], default="center")
     parser.add_argument("--device", choices=["cpu", "cuda"], default=None)
     models = parser.add_mutually_exclusive_group()
-    models.add_argument("--weights", type=Path, help="Local ONNX path (default: Flow26n Person)")
+    models.add_argument("--weights", type=Path, help="Local ONNX path (default: YOLO26s)")
     models.add_argument("--weight", choices=["low", "medium", "high"], help="Legacy YOLO11 + DeepSORT")
     parser.add_argument("--weights-dir", help="Legacy YOLO11 model directory")
     args = parser.parse_args()

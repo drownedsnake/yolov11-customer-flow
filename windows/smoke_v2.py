@@ -73,6 +73,7 @@ def exercise_windows(tmp, paths, project):
                 messagebox, "showwarning", side_effect=unexpected_dialog):
             app = local_app.App(root)
             root.update()
+            assert app.weights is None and app.current_model.cget("text") == "YOLO26s"
             assert app.data_folder.winfo_viewable()
             with patch.object(app, "show_directory") as show:
                 app.data_folder.invoke()
@@ -147,6 +148,7 @@ def exercise_windows(tmp, paths, project):
                 time.sleep(.02)
             assert app.run_videos == paths[1:] and not errors, diagnostic()
             assert [r["video"] for r in app.results] == [paths[1].name], diagnostic()
+            assert app.results[0]["model"] == "yolo26s.onnx", diagnostic()
             skipped = app.table.set("0", "state")
             assert "跳过" in skipped or "未选" in skipped, diagnostic()
             assert "完成" in app.table.set("1", "state"), diagnostic()

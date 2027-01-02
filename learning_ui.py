@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from app_help import help_button
-from detector import DEFAULT_MODEL, get_detector
+from detector import DEFAULT_MODEL, LIGHT_MODEL, detector_name, get_detector
 from local_app import CREDIT, FONT, INK, MUTED, PAPER
 import quick_training as quick
 import storage
@@ -16,7 +16,7 @@ from training_state import digest
 from video_dataset import _atomic, _check
 
 
-BUILTINS = {DEFAULT_MODEL: "YOLO26n  ·  轻量", DEFAULT_MODEL.with_name("yolo26s.onnx"): "YOLO26s  ·  标准"}
+BUILTINS = {DEFAULT_MODEL: f"{detector_name()}  ·  默认", LIGHT_MODEL: f"{detector_name(LIGHT_MODEL)}  ·  轻量"}
 
 
 def model_name(path):

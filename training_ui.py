@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
+from detector import detector_name
 from local_app import CREDIT, FONT, GREEN, INK, MUTED, ORANGE, PAPER, fit, question_button
 from storage import ensure_project, legacy_project, projects_dir, training_project
 from video_dataset import extract_videos, list_samples, save_labels
@@ -240,10 +241,9 @@ class Training:
         ttk.Separator(window).pack(fill="x", pady=(0, 12))
         self.settings(window)
         self.editor(window)
-        model = Path(weights).name if weights else "YOLO26n"
         self.refresh()
         if not quick:
-            self.log(f"预标注模型 · {model}    默认与一键训练共用样本。旧项目请点“合并往期项目”。")
+            self.log(f"预标注模型 · {detector_name(weights)}    默认与一键训练共用样本。旧项目请点“合并往期项目”。")
             self.start("open", project or training_project())
 
     def button(self, parent, title, command, **kwargs):

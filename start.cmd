@@ -22,6 +22,10 @@ if not exist "models\flow26n-person.onnx" (
     ".venv\Scripts\python.exe" prepare_model.py
     if errorlevel 1 goto failed
 )
+if not exist "models\yolo26s.onnx" (
+    ".venv\Scripts\python.exe" -c "from prepare_alternates import export_yolo; export_yolo()"
+    if errorlevel 1 goto failed
+)
 if not exist "models\person-attributes.onnx" (
     ".venv\Scripts\python.exe" prepare_attributes.py
     if errorlevel 1 goto failed

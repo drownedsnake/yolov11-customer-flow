@@ -1,9 +1,11 @@
-"""Screen mode: one observation per confirmed local track, irrespective of motion."""
+"""Screen mode: one observation per confirmed local track, optionally requiring verified travel."""
 from dataclasses import dataclass, field
 import math
 
 import cv2
 
+from person_motion import MovementFilter
+from track_recovery import Trail, match_fragments
 from crossing import _contains, _edges, validate_gate
 
 
@@ -151,6 +153,9 @@ class _Track:
     """Fixed-size evidence, at most two pending thumbnails before confirmation."""
     last: int
     hits: int = 0
+    moved_at: tuple | None = None
+    trail: Trail | None = None
+    seen_inside: bool = False
     pending: list = field(default_factory=list)
     best: dict = field(default_factory=dict)
     label: str = "unknown"
@@ -174,12 +179,14 @@ class _Track:
     gender: str = "unknown"
     motion: str = "unknown"
     origin: float = 0.
+    position: float = 0.
     min_motion: float = 0.
 
     def move(self, center, box_size, span, sign):
         if self.hits == 1:
             self.origin = center
             self.min_motion = max(5., span * .015, box_size * .10)
+        self.position = center
         displacement = (center - self.origin) * sign
         if self.hits < 3 or abs(displacement) < self.min_motion:
             self.motion = "unknown"
@@ -256,16 +263,21 @@ class _Track:
 
 class ScreenCounter:
     """Run the two classifiers in batches. Replace votes without incrementing totals."""
-    def __init__(self, orientation, classifier, threshold, rate, gap, confirm_frames, roi, exclude_roi, screen_direction="down"):
+    def __init__(self, orientation, classifier, threshold, rate, gap, confirm_frames, roi, exclude_roi,
+                 screen_direction="down", moving_only=False):
         if not isinstance(confirm_frames, int) or confirm_frames < 1:
             raise ValueError("确认帧数须为正整数。")
         if screen_direction not in SCREEN_DIRECTIONS:
             raise ValueError("画面正向应为上、下、左或右。")
+        self.movement = MovementFilter(rate) if moving_only else None
+        self.superseded = set()
+        self.edges = None
         self.vertical = screen_direction in ("up", "down")
         self.sign = 1 if screen_direction in ("down", "right") else -1
         self.area, self.exclude = _edges(roi, True), _edges(exclude_roi, True)
         self.orientation, self.classifier = orientation, classifier
         self.threshold, self.gap, self.confirm = threshold, gap, confirm_frames
+        self.rate = max(.1, rate)
         self.interval = max(1, round(rate / 3))
         self.tracks = {}
         self.counts = dict(male=0, female=0, back=0, unknown=0)
@@ -316,13 +328,13 @@ class ScreenCounter:
         from appearance_cues import VideoEvidence, video_readings
         # Reject low-quality repeats before running the larger heads.
         candidates = []
-        for i, (track, crop, quality, _, completeness) in enumerate(batch):
+        for i, (track, crop, quality, point, completeness) in enumerate(batch):
             if track.evidence is None:
                 track.evidence = VideoEvidence()
             # A later turn can add a different outline even if the original
             # three frames remain sharper. The track still counts only once.
             track.evidence.views.observe(crop, views[i][:3], quality*completeness)
-            if track.evidence.accepts(quality*completeness, crop.shape[1]):
+            if track.evidence.accepts(quality*completeness, crop.shape[1], point):
                 candidates.append(i)
         readings = {}
         if candidates:
@@ -343,16 +355,31 @@ class ScreenCounter:
                 if sample is not None:
                     track.best[track.gender] = (confidence, sample)
 
+    def _counted(self, track):
+        if self.movement is None:
+            return track.hits >= self.confirm
+        # Edge fragments often flicker in for only a few frames. Give them
+        # time to enter the image without rejecting persistent clipped views.
+        minimum = self.confirm if track.seen_inside else max(5, self.confirm)
+        return track.hits >= minimum and track.moved_at is not None and track.trail.body_seen
+
     def _retire(self, key):
         track = self.tracks.pop(key)
-        if track.hits >= self.confirm:
+        if self._counted(track):
+            if self.edges is not None:
+                self.edges.retire(track)
             representative = track.pose if track.pose != "unknown" else track.label
-            frame, x, y = track.best[representative][1]
+            # A clear still frame can predate movement by minutes, even a day.
+            frame, x, y = track.moved_at or track.best[representative][1]
+            key = track.trail.key if track.trail else key
             self.events.append((frame, key, x, y, track.label, round(float(track.score), 4),
                                 track.pose, track.gender, track.motion))
 
     def observe(self, frame, tracks, index, decoded):
-        selected, pending = [], []
+        self.superseded.clear()
+        if self.edges is not None:
+            self.edges.observe(frame, index)
+        selected, pending, inside, arrivals = [], [], [], {}
         for item in tracks:
             key, x1, y1, x2, y2 = item
             x, y = (x1+x2)/2, (y1+y2)/2
@@ -360,23 +387,42 @@ class ScreenCounter:
             if not _contains(self.area, (x, y)) or (self.exclude and _contains(self.exclude, (x, y))):
                 # A confirmed track stays alive outside the region. A later
                 # re-entry with the same ID must not create another event.
-                if track is not None and track.hits >= self.confirm:
+                if track is not None and self._counted(track):
                     track.last = index
                 continue
-            if track is None or (track.hits < self.confirm and index != track.last + 1):
+            if track is None or (not self._counted(track) and index != track.last + 1):
                 track = self.tracks[key] = _Track(index)
-            if track.hits >= self.confirm:
+                if self.movement is not None:
+                    track.trail = Trail(key, index)
+            inside.append((item, x, y, track))
+        moved = set()
+        if self.movement is not None:
+            candidates = {item[0] for item, _, _, track in inside if track.moved_at is None}
+            moved = self.movement.step(frame, tracks, candidates, index)
+        for item, x, y, track in inside:
+            key, x1, y1, x2, y2 = item
+            counted = self._counted(track)
+            if counted:
                 self._record(track, -1)
+            if track.trail is not None:
+                track.trail.observe(frame, item, index)
             track.last = index
             track.hits += 1
+            if self.movement is not None and not track.seen_inside:
+                h, w = frame.shape[:2]
+                track.seen_inside = min(x1, y1, w-x2, h-y2) > max(1., .005*min(h, w))
             if self.vertical:
                 track.move(y, y2-y1, frame.shape[0], self.sign)
             else:
                 track.move(x, x2-x1, frame.shape[1], self.sign)
             point = decoded, round(x, 2), round(y, 2)
+            if key in moved:
+                track.moved_at = point
             track.remember("unknown", 0., point)
-            selected.append((key, (x1, y1, x2, y2), (x, y)))
-            if track.hits <= 3 or track.hits == self.confirm or track.hits % self.interval == 0:
+            if self.movement is None or self._counted(track):
+                selected.append((key, (x1, y1, x2, y2), (x, y)))
+            if (track.hits <= 3 or track.hits == self.confirm or key in moved
+                    or (self._counted(track) and track.hits % self.interval == 0)):
                 sample = _crop(frame, item, tracks)
                 if sample is not None:
                     crop, quality, completeness = sample
@@ -385,16 +431,51 @@ class ScreenCounter:
                     if len(track.pending) > 2:
                         track.pending.sort(key=lambda entry: entry[1], reverse=True)
                         del track.pending[2:]
-            if track.hits >= self.confirm and track.pending:
+            if track.trail is not None and not counted and self._counted(track):
+                if self.edges is not None and track.trail.start <= 1 + 4*self.rate:
+                    track.trail.confirmed = (track.trail.start, list(track.trail.samples)[:3])
+                arrivals[key] = track.trail
+        if arrivals:
+            previous = {k: t.trail for k, t in self.tracks.items()
+                        if t.last < index and self._counted(t) and t.trail.samples
+                        and t.last == t.trail.samples[-1].frame}
+            for key, prior in match_fragments(previous, arrivals, self.rate):
+                # Only one fragment has been recorded. Carry its first motion
+                # frame, identity and evidence forward before classifying.
+                old, new = self.tracks.pop(prior), self.tracks[key]
+                self.superseded.add(prior)
+                self._record(old, -1)
+                new.trail.key = old.trail.key
+                new.trail.head = old.trail.head
+                new.trail.confirmed = old.trail.confirmed
+                old.trail = new.trail
+                old.pending = new.pending
+                old.hits += new.hits
+                old.last = index
+                old.seen_inside |= new.seen_inside
+                self.tracks[key] = old
+                sample = new.trail.samples[-1]
+                if self.vertical:
+                    old.move(sample.y, sample.height, frame.shape[0], self.sign)
+                else:
+                    old.move(sample.x, sample.width, frame.shape[1], self.sign)
+        for key, *_ in selected:
+            track = self.tracks[key]
+            if self._counted(track) and track.pending:
                 pending.extend((track, *sample) for sample in track.pending)
                 track.pending.clear()
         self._classify(pending)
         for key, *_ in selected:
             track = self.tracks[key]
-            if track.hits >= self.confirm:
+            if self._counted(track):
                 self._record(track, 1)
-        for key in [k for k, t in self.tracks.items() if index - t.last >= self.gap]:
-            self._retire(key)
+        for key, track in list(self.tracks.items()):
+            # Allow a new fragment to acquire movement evidence after a gap.
+            hold = self.gap
+            if track.trail is not None and self._counted(track):
+                hold = max(hold, round(self.rate * 4) + max(6, self.confirm))
+            if index - track.last >= hold:
+                self._retire(key)
         return selected
 
     def visible(self, observations):
@@ -402,21 +483,25 @@ class ScreenCounter:
         values = dict.fromkeys(self.counts, 0)
         for key, *_ in observations:
             track = self.tracks[key]
-            if track.hits >= self.confirm:
+            if self._counted(track):
                 values[track.gender] += 1
                 values["back"] += int(track.pose == "back")
         return values
 
+    def display_id(self, key):
+        trail = self.tracks[key].trail
+        return trail.key if trail else key
+
     def captions(self, observations):
         names = {"male": "M", "female": "F", "unknown": "?"}
         def caption(track):
-            if track.hits < self.confirm:
+            if not self._counted(track):
                 return "..."
             return names[track.gender] + (" Back" if track.pose == "back" else "")
         return {key: caption(self.tracks[key]) for key, *_ in observations}
 
     def finish(self, single_frame=False):
-        if single_frame and self.confirm > 1:
+        if single_frame and self.movement is None and self.confirm > 1:
             self.confirm = 1
             self._classify([(t, *sample) for t in self.tracks.values() for sample in t.pending])
             for track in self.tracks.values():

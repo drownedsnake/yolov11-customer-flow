@@ -163,12 +163,38 @@ class VideoEvidence:
     def __init__(self):
         self.best = []
         self.views = silhouette.ViewEvidence()
+        self.refreshes = 0
 
-    def accepts(self, priority, width):
-        return width >= 20 and priority > 0 and (len(self.best) < 3 or priority > self.best[-1][0])
+    def _replace_tie(self, priority, point):
+        # Quality saturates on nearby subjects. Spread equally sharp observations
+        # across time instead of keeping frames 1, 2, 3 for the whole track.
+        if (len(self.best) != 3 or priority != self.best[-1][0] or self.refreshes >= 6
+                or not isinstance(point, tuple) or not all(isinstance(b[3], tuple) for b in self.best)):
+            return None
+        times = [b[3][0] for b in self.best]
+        if point[0] <= max(times):
+            return None
+        def distance(frames):
+            a, b, c = sorted(frames)
+            return min(b-a, c-b), c-a
+        gap, span = distance(times)
+        if point[0] - max(times) < max(2, span / 2):
+            return None
+        options = [(distance(times[:i] + times[i+1:] + [point[0]]), i)
+                   for i, sample in enumerate(self.best) if sample[0] == priority]
+        best, index = max(options)
+        return index if best > (gap, span) else None
+
+    def accepts(self, priority, width, point=None):
+        return width >= 20 and priority > 0 and (len(self.best) < 3 or priority > self.best[-1][0]
+                                                 or self._replace_tie(priority, point) is not None)
 
     def add(self, priority, width, completeness, logits, point=None):
         confidence = completeness * min(1., width/48)
+        replace = self._replace_tie(priority, point)
+        if replace is not None:
+            self.best.pop(replace)
+            self.refreshes += 1
         self.best.append((priority, confidence, logits, point))
         self.best.sort(key=lambda row: -row[0])
         del self.best[3:]

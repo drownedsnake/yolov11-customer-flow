@@ -85,6 +85,14 @@ class TrackViews:
                           key=lambda s: -s[1]*s[3])[:3]
             if len(best) < 2:
                 return "unknown", 0.
+            # Only classify a confirmed crossing. A less sharp turn can still
+            # supply an angle missing from the three best full-body samples.
+            from orientation import get_orientation
+            poses = get_orientation().predict([s[2] for s in samples])
+            for (_, quality, crop, completeness), pose in zip(samples, poses, strict=True):
+                # Crossing quality is scaled in pixels, unlike ScreenCounter.
+                priority = min(1., quality / 115.) * completeness
+                evidence.views.observe(crop, pose, priority)
             scores = video_readings(self.classifier, [s[2] for s in best])
             for (_, quality, crop, completeness), values in zip(best, scores, strict=True):
                 evidence.add(quality*completeness, crop.shape[1], completeness, values)
@@ -107,12 +115,13 @@ class TrackViews:
         return label, round(float(confidence), 4)
 
 
-def draw(frame, line, observations, roi=None, exclude_roi=None, captions=None):
+def draw(frame, line, observations, roi=None, exclude_roi=None, captions=None, display_id=None):
     for track_id, box, point in observations:
         x1, y1, x2, y2 = map(round, box)
         cv2.rectangle(frame, (x1, y1), (x2, y2), (76, 222, 165), 2)
         cv2.circle(frame, tuple(map(round, point)), 4, (35, 165, 255), -1)
-        caption = f"#{track_id}" if captions is None else f"#{track_id} {captions[track_id]}"
+        number = display_id(track_id) if display_id is not None else track_id
+        caption = f"#{number}" if captions is None else f"#{number} {captions[track_id]}"
         cv2.putText(frame, caption, (x1, max(y1-5, 18)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.58, (40, 160, 80), 2, cv2.LINE_AA)
     for value, color in ((line, (255, 255, 255)), (roi, (35, 165, 255)), (exclude_roi, (75, 75, 245))):
@@ -138,12 +147,13 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                   start_time=None, video_key=None, *, reference_size=None, roi=None,
                   rearm_seconds=None, confirm_frames=2, classify=False, attribute_model=None,
                   attribute_threshold=0.7, activity=None, count_mode="crossing", exclude_roi=None,
-                  screen_direction="down"):
+                  screen_direction="down", moving_only=False, collect_edges=False):
     """A detector is reused per worker. The tracker and counter are always new."""
     _check_cancel(stop)
     if count_mode not in ("screen", "crossing"):
         raise ValueError("计数模式无效。")
     screen = count_mode == "screen"
+    moving_only = bool(screen and moving_only)
     if screen:
         if screen_direction not in SCREEN_DIRECTIONS:
             raise ValueError("画面正向应为上、下、左或右。")
@@ -186,7 +196,7 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
         fps = fps if math.isfinite(fps) and fps > 0 else 0
         # Limit associations to roughly one second, even when subsampling.
         gap = max(2, round((fps or 30) / skip_frames))
-        tracker = PeopleTracker(confidence=confidence, max_age=gap-1)
+        tracker = PeopleTracker(confidence=confidence, max_age=gap-1, filter_duplicates=total != 1)
         rate = (fps or 30) / skip_frames
         views = TrackViews(classifier, attribute_threshold, rate) if classify and not screen else None
         while True:
@@ -202,7 +212,11 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                 if screen:
                     roi, exclude_roi = scale_regions(roi, exclude_roi, reference_size, w, h)
                     counter = ScreenCounter(orientation, classifier, attribute_threshold, rate, gap,
-                                            1 if total == 1 else confirm_frames, roi, exclude_roi, screen_direction)
+                                            1 if total == 1 else confirm_frames, roi, exclude_roi, screen_direction,
+                                            moving_only=moving_only)
+                    if moving_only and collect_edges:
+                        from clip_join import ClipEdges
+                        counter.edges = ClipEdges(rate)
                     counts, breakdown, motion = counter.counts, counter.breakdown, counter.motion
                 else:
                     line, roi, scale = scale_gate(line, roi, reference_size, w, h)
@@ -225,6 +239,8 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
             show = activity and (perf_counter() - last_preview >= 0.24 or decoded == total)
             if screen:
                 observations = counter.observe(frame, tracks, processed, decoded)
+                if moving_only and counter.superseded:
+                    tracker.forget(counter.superseded)
             else:
                 for track_id, x1, y1, x2, y2 in tracks:
                     x = (x1 + x2) / 2
@@ -242,7 +258,8 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                     if progress or show:
                         observations.append((track_id, (x1, y1, x2, y2), (x, y)))
             if progress or show:
-                draw(frame, line, observations, roi, exclude_roi, counter.captions(observations) if screen else None)
+                draw(frame, line, observations, roi, exclude_roi, counter.captions(observations) if screen else None,
+                     counter.display_id if moving_only else None)
                 forward, reverse = (0, 0) if screen else (counter.forward, counter.reverse)
                 if progress:
                     progress(frame, decoded, total, forward, reverse)
@@ -253,7 +270,7 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                     activity(dict(frame=decoded, frames=total, preview=preview, forward=forward,
                                   visible=counter.visible(observations) if screen else None,
                                   breakdown=snapshot(breakdown), motion=snapshot(motion),
-                                  screen_direction=screen_direction,
+                                  screen_direction=screen_direction, moving_only=moving_only,
                                   reverse=reverse, count_mode=count_mode, total_people=counts["male"] + counts["female"] + counts["unknown"], **counts))
         if not decoded:
             raise ValueError(f"视频没有可解码的帧：{video}")
@@ -273,7 +290,7 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
     elapsed = perf_counter() - started
     seconds = decoded / fps if fps else 0
     result = dict(video=key, start_time=start_time.isoformat(sep=" ") if start_time else None,
-                  breakdown=breakdown, motion=motion, screen_direction=screen_direction,
+                  breakdown=breakdown, motion=motion, screen_direction=screen_direction, moving_only=moving_only,
                   count_mode=count_mode, total_people=len(events), total_crossings=0 if screen else len(events),
                   forward=0 if screen else counter.forward, reverse=0 if screen else counter.reverse,
                   exclude_roi=_path_text(exclude_roi), orientation_model="orientation.onnx" if screen else "",
@@ -285,6 +302,8 @@ def analyze_video(video, line=None, weights=None, output=None, device="cpu", con
                   line=_path_text(line), roi=_path_text(roi), width=w, height=h,
                   attribute_model=(Path(attribute_model).name if attribute_model else "default") if classify else "",
                   attribute_threshold=attribute_threshold, error="", events=events, **counts)
+    if moving_only and collect_edges:
+        result["_edges"] = counter.edges
     if output:
         if screen:
             from reporting import write_flow_report
@@ -305,7 +324,7 @@ def write_report(results, output, stop=None):
     book = Workbook()
     summary = book.active
     summary.title = "客流汇总"
-    headers = [key for key in results[0] if key not in ("events", "breakdown", "motion", "screen_direction")]
+    headers = [key for key in results[0] if key not in ("events", "breakdown", "motion", "screen_direction", "moving_only")]
     pairs = [(direction, gender) for direction, group in results[0].get("breakdown", {}).items()
              for gender in group]
     summary.append(headers + [f"{direction}_{gender}" for direction, gender in pairs])

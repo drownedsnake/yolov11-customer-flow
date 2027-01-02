@@ -19,12 +19,12 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Flow26 本地客流分析与训练")]
 [assembly: AssemblyProduct("Flow26")]
-[assembly: AssemblyVersion("2.4.2.0")]
+[assembly: AssemblyVersion("2.4.3.0")]
 [assembly: AssemblyCopyright("copyright@drownedsnake")]
 
 internal sealed class InstallEngine
 {
-    internal const string VersionName = "2.4.2";
+    internal const string VersionName = "2.4.3";
 #if RUNTIME_233
     // The small standalone update gets only the runtime from the previous signed-off
     // release. Its application, installer scripts and launcher are never extracted.
@@ -282,6 +282,11 @@ internal sealed class InstallEngine
         string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flow26");
         string[] folders = {
             UpdateOrigin(),
+            Path.Combine(parent, "v2.4.3-gpu-preview"), Path.Combine(standard, "v2.4.3-gpu-preview"),
+            Path.Combine(parent, "v2.4.3-dedup-preview"), Path.Combine(standard, "v2.4.3-dedup-preview"),
+            Path.Combine(parent, "v2.4.3-motion-preview"), Path.Combine(standard, "v2.4.3-motion-preview"),
+            Path.Combine(parent, "v2.4.3-preview"), Path.Combine(standard, "v2.4.3-preview"),
+            Path.Combine(parent, "v2.4.2"), Path.Combine(standard, "v2.4.2"), Path.Combine(source, "v2.4.2"),
             Path.Combine(parent, "v2.4.1"), Path.Combine(standard, "v2.4.1"), Path.Combine(source, "v2.4.1"),
             Path.Combine(parent, "v2.4.0"), Path.Combine(standard, "v2.4.0"), Path.Combine(source, "v2.4.0"),
             Path.Combine(parent, "v2.3.3"), Path.Combine(standard, "v2.3.3"), Path.Combine(source, "v2.3.3"),
@@ -305,6 +310,8 @@ internal sealed class InstallEngine
                 // This only identifies the source for diagnostics. CopyRuntime verifies
                 // every byte against the same embedded manifest for all supported versions.
                 string name = Path.GetFileName(old);
+                bool fromPreview = name.StartsWith("v2.4.3-", StringComparison.OrdinalIgnoreCase);
+                bool from242 = String.Equals(name, "v2.4.2", StringComparison.OrdinalIgnoreCase);
                 bool from241 = String.Equals(name, "v2.4.1", StringComparison.OrdinalIgnoreCase);
                 bool from240 = String.Equals(name, "v2.4.0", StringComparison.OrdinalIgnoreCase)
                     || (!String.Equals(name, "v2.3.3", StringComparison.OrdinalIgnoreCase)
@@ -320,7 +327,9 @@ internal sealed class InstallEngine
                 bool from220 = String.Equals(name, "v2.2.0", StringComparison.OrdinalIgnoreCase)
                     || (!String.Equals(name, "v2.1.0", StringComparison.OrdinalIgnoreCase)
                         && File.Exists(Path.Combine(old, "orientation.py")));
-                Update(99, from241 ? "REUSED_V241  ·  已离线复用校验通过的 2.4.1 运行环境"
+                Update(99, fromPreview ? "REUSED_PREVIEW  ·  已离线复用校验通过的预览版运行环境"
+                                   : from242 ? "REUSED_V242  ·  已离线复用校验通过的 2.4.2 运行环境"
+                                   : from241 ? "REUSED_V241  ·  已离线复用校验通过的 2.4.1 运行环境"
                                    : from240 ? "REUSED_V240  ·  已离线复用校验通过的 2.4.0 运行环境"
                                    : from233 ? "REUSED_V233  ·  已离线复用校验通过的 2.3.3 运行环境"
                                    : from232 ? "REUSED_V232  ·  已离线复用校验通过的 2.3.2 运行环境"
@@ -401,6 +410,8 @@ internal sealed class InstallEngine
         Update(99, "正在检查程序和模型", true);
         string[] files = {
             "Flow26.exe", "windows/Flow26.ico", "local_app.py", "storage.py", "python/pythonw.exe", "python/python.exe",
+            "count_gpu.py", "count_runtime/onnxruntime/capi/onnxruntime_providers_cuda.dll",
+            "count_runtime/onnxruntime/capi/onnxruntime_pybind11_state.pyd",
             "models/orientation.onnx", "orientation.py", "app_help.py", "learning_ui.py",
             "models/yolo26s.onnx", "models/person-attributes-0238.onnx", "models/attributes-balanced.onnx",
             "app_menu.py", "app_update.py", "balanced_attributes.py", "licenses/PA100K.txt",

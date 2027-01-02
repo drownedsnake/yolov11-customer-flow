@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 from openpyxl import load_workbook
 
-from detector import decode, get_detector, letterbox
+from detector import LIGHT_MODEL, decode, get_detector, letterbox
 from flow import analyze_video
-from prepare_model import DEFAULT_MODEL, specialize
+from prepare_model import specialize
 
 
 class DetectorTests(unittest.TestCase):
@@ -45,12 +45,12 @@ class DetectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "校验"):
             specialize(b"not an ONNX model")
 
-    @unittest.skipUnless(DEFAULT_MODEL.is_file(), "run prepare_model.py for inference smoke test")
+    @unittest.skipUnless(LIGHT_MODEL.is_file(), "run prepare_model.py for inference smoke test")
     def test_offline_model_on_blank_frame(self):
-        self.assertEqual(hashlib.sha256(DEFAULT_MODEL.read_bytes()).hexdigest(),
+        self.assertEqual(hashlib.sha256(LIGHT_MODEL.read_bytes()).hexdigest(),
                          "4eb55e8fe99fd1ead09b3a219c1154813a672e263ffc911632317d0506c03b0c")
-        model = get_detector()
-        self.assertIs(model, get_detector())
+        model = get_detector(LIGHT_MODEL)
+        self.assertIs(model, get_detector(LIGHT_MODEL))
         self.assertEqual(model.detect(np.zeros((360, 640, 3), np.uint8), .1).shape, (0, 5))
 
 

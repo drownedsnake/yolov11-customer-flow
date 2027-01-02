@@ -9,8 +9,10 @@ from pathlib import Path
 
 if __package__:
     from .flow_icon import embed_launcher
+    from .count_runtime import install as install_inference
 else:
     from flow_icon import embed_launcher
+    from count_runtime import install as install_inference
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "dist" / "Flow26"
@@ -54,6 +56,7 @@ def build():
         "-o", APP / "Flow26.exe")
     embed_launcher(APP / "Flow26.exe", (APP / "windows/Flow26.ico").read_bytes())
     run(sys.executable, APP / "setup_gpu.py", cwd=APP)
+    install_inference(APP)
     for folder in (SITE, APP / "gpu"):
         shutil.rmtree(folder / "torch" / "include", ignore_errors=True)
         for file in folder.rglob("*.lib"):

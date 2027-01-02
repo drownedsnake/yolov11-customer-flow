@@ -80,6 +80,20 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNone(req.get_header("Authorization"))
         self.assertLessEqual(self.opener.call_args.kwargs["timeout"], 15)
 
+    def test_242_can_download_243_and_243_stops_offering_it(self):
+        tag = "flow26-v2.4.3"
+        candidate = release(tag)
+        candidate["assets"][0]["size"] = 410 * 1024**2
+        self.mock(candidate)
+        with patch.object(u, "CURRENT", "2.4.2"):
+            self.assertEqual(u._latest()["size"], 410 * 1024**2)
+            self.mock(release(tag), DATA)
+            info = u._latest()
+            self.assertEqual(info["tag"], tag)
+            self.assertEqual(u._download(info, None, threading.Event()).read_bytes(), DATA)
+        self.mock(release(tag))
+        self.assertIsNone(u._latest())
+
     def test_241_offers_the_retail_update(self):
         tag = "flow26-v2.4.2"
         self.mock(release(tag), DATA)

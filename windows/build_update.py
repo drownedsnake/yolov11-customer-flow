@@ -17,8 +17,10 @@ import zipfile
 
 if __package__:
     from .flow_icon import verify_icon
+    from .count_runtime import runtime_files
 else:
     from flow_icon import verify_icon
+    from count_runtime import runtime_files
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_SHA = "ba0245b60af01e0cd7e43602a5387ebcabc00b5539f414704810023bdabbbb9b"
@@ -28,7 +30,7 @@ BRIDGE_SHA = "fb83ac9b7c3b4048acdf52746102ba4796a69b004c19c84a4ad65ccd6f5c8944"
 KEEP = {"Flow26/Flow26.exe", "Flow26/models/orientation.onnx",
         "Flow26/models/AGPL-3.0.txt", "runtime.sha256"}
 MODELS = ("models/outline.onnx", "models/retail-vision.onnx", "models/parts.onnx", "models/yolo26s.onnx", "models/person-attributes-0238.onnx")
-ADDITIONS = {"presets/three-views.json", "windows/fit_views.py", "retail_head.py", "presets/retail-head.json", "windows/fit_retail.py",
+ADDITIONS = {"count_gpu.py", "windows/count_runtime.py", "clip_join.py", "clip_time.py", "track_recovery.py", "person_motion.py", "presets/three-views.json", "windows/fit_views.py", "retail_head.py", "presets/retail-head.json", "windows/fit_retail.py",
              "licenses/Retail-NOTICE.txt", "licenses/OpenImages-credits.txt",
              "silhouette.py", "appearance_cues.py", "presets/appearance-cues.json",
              "windows/fit_cues.py", "licenses/MediaPipe-NOTICE.txt",
@@ -92,6 +94,8 @@ def make_payload(base, output):
             add(name, kept[name])
         for name in sorted(sources):
             add("Flow26/" + name, project_file(name))
+        for name, data in runtime_files():
+            add("Flow26/" + name, data)
         for name in models:
             data = project_file(name)
             if not data:

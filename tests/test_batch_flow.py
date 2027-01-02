@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from batch_flow import list_videos, run_batch, worker_count
-from prepare_model import DEFAULT_MODEL
+from detector import DEFAULT_MODEL
 
 
 class BatchTests(unittest.TestCase):

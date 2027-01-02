@@ -226,7 +226,7 @@ def retime_results(rows, start_time):
 def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, workers=0,
               progress=None, stop=None, start_time=None, attribute_model=None,
               classify=True, overrides=None, count_mode="crossing", exclude_roi=None, screen_direction="down",
-              **options):
+              stitch_mode="auto", stitch_breaks=(), **options):
     """Read clips concurrently, preserve supplied ordering and isolate damaged files.
 
     Gate coordinates are in reference_size (width, height) pixels. Overrides
@@ -244,6 +244,12 @@ def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, wo
         raise ValueError("未选择视频。")
     if start_time is not None and not isinstance(start_time, datetime):
         raise ValueError("起始时间应为日期时间。")
+    if stitch_mode not in ("off", "auto", "continuous"):
+        raise ValueError("跨段去重模式无效。")
+    stitch = (count_mode == "screen" and options.get("moving_only")
+              and stitch_mode != "off" and len(files) > 1)
+    if stitch:
+        options["collect_edges"] = True
     pool_size = worker_count(len(files), workers, options.get("device", "cpu"))
     options.setdefault("rearm_seconds", .8)
     options.setdefault("anchor", "foot")
@@ -313,5 +319,11 @@ def run_batch(videos, line=None, *, reference_size=None, roi=None, root=None, wo
     else:
         _parallel(jobs, pool_size, notify, stop, progress is not None)
     _check_cancel(stop)
+    if stitch:
+        from clip_join import reconcile
+        changed = reconcile(results, files, stitch_mode, set(stitch_breaks), lambda: _check_cancel(stop))
+        if progress:
+            for index in changed:
+                notify(jobs[index], "done", results[index])
     _timeline(results, start_time)
     return results
