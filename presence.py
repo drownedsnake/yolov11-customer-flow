@@ -319,6 +319,9 @@ class ScreenCounter:
         for i, (track, crop, quality, _, completeness) in enumerate(batch):
             if track.evidence is None:
                 track.evidence = VideoEvidence()
+            # A later turn can add a different outline even if the original
+            # three frames remain sharper. The track still counts only once.
+            track.evidence.views.observe(crop, views[i][:3], quality*completeness)
             if track.evidence.accepts(quality*completeness, crop.shape[1]):
                 candidates.append(i)
         readings = {}

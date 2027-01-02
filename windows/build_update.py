@@ -27,8 +27,10 @@ BRIDGE_SHA = "fb83ac9b7c3b4048acdf52746102ba4796a69b004c19c84a4ad65ccd6f5c8944"
 # Only these members are carried forward, never old application or user files.
 KEEP = {"Flow26/Flow26.exe", "Flow26/models/orientation.onnx",
         "Flow26/models/AGPL-3.0.txt", "runtime.sha256"}
-MODELS = ("models/parts.onnx", "models/yolo26s.onnx", "models/person-attributes-0238.onnx")
-ADDITIONS = {"silhouette.py", "appearance_cues.py", "presets/appearance-cues.json",
+MODELS = ("models/outline.onnx", "models/retail-vision.onnx", "models/parts.onnx", "models/yolo26s.onnx", "models/person-attributes-0238.onnx")
+ADDITIONS = {"presets/three-views.json", "windows/fit_views.py", "retail_head.py", "presets/retail-head.json", "windows/fit_retail.py",
+             "licenses/Retail-NOTICE.txt", "licenses/OpenImages-credits.txt",
+             "silhouette.py", "appearance_cues.py", "presets/appearance-cues.json",
              "windows/fit_cues.py", "licenses/MediaPipe-NOTICE.txt",
              "app_help.py", "learning_ui.py", "prepare_alternates.py", "windows/build_update.py",
              "app_update.py", "app_menu.py", "balanced_attributes.py", "licenses/PA100K.txt",

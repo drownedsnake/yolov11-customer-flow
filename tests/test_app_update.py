@@ -80,6 +80,16 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNone(req.get_header("Authorization"))
         self.assertLessEqual(self.opener.call_args.kwargs["timeout"], 15)
 
+    def test_241_offers_the_retail_update(self):
+        tag = "flow26-v2.4.2"
+        self.mock(release(tag), DATA)
+        with patch.object(u, "CURRENT", "2.4.1"):
+            info = u._latest()
+            self.assertEqual(info["tag"], tag)
+            self.assertEqual(u._download(info, None, threading.Event()).read_bytes(), DATA)
+        self.mock(release(tag))
+        self.assertIsNone(u._latest())
+
     def test_240_finds_and_caches_241_without_launching(self):
         tag = "flow26-v2.4.1"
         self.mock(release(tag), DATA)

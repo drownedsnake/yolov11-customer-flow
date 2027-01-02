@@ -142,7 +142,7 @@ def refine(model, images, scores):
 
 
 def video_readings(model, images):
-    """Three independent appearance heads on the same crop, before quality adjustment."""
+    """Appearance estimates on the same crop, before quality adjustment."""
     from attributes import BASE, EXTRA, get_classifier
     primary = refine(model, images, model.run(images).ravel())
     scores = np.column_stack([primary, get_classifier(BASE).run(images).ravel(),
@@ -150,7 +150,8 @@ def video_readings(model, images):
     if not np.isfinite(scores).all() or scores.min() < 0 or scores.max() > 1:
         raise ValueError("行人属性模型输出异常。")
     bounded = np.clip(scores, .01, .99)
-    return np.log(bounded / (1-bounded))
+    from retail_head import logits
+    return np.column_stack((np.log(bounded / (1-bounded)), logits(images)))
 
 
 class VideoEvidence:
@@ -161,6 +162,7 @@ class VideoEvidence:
 
     def __init__(self):
         self.best = []
+        self.views = silhouette.ViewEvidence()
 
     def accepts(self, priority, width):
         return width >= 20 and priority > 0 and (len(self.best) < 3 or priority > self.best[-1][0])
@@ -178,11 +180,23 @@ class VideoEvidence:
         weights = np.square(priority)
         logits = np.asarray(scores)
         mean = np.average(logits, axis=0, weights=weights)
-        combined = float(mean @ self.coefficients)
-        agree = (logits @ self.coefficients > 0) == (combined > 0)
-        if (combined == 0 or agree.sum()*2 <= len(agree) or (mean.min() < -2 and mean.max() > 2)):
+        # Compare the two independently calibrated systems. A single old
+        # head disagreeing with the other three no longer vetoes the track.
+        original = logits[:, :3] @ self.coefficients
+        if logits.shape[1] == 4:
+            systems = (mean[:3] @ self.coefficients, mean[3])
+            votes = .25 * original + logits[:, 3]
+        else:
+            systems, votes = mean, original
+        combined = float(np.average(votes, weights=weights))
+        agree = (votes > 0) == (combined > 0)
+        if (not np.isfinite(mean).all() or combined == 0 or agree.sum()*2 <= len(agree)
+                or (min(systems) < -2 and max(systems) > 2)):
             return "unknown", 0., None
-        score = .5 + (1/(1+np.exp(-abs(combined)))-.5)*np.average(reliability, weights=weights)
+        supported = combined + self.views.support()
+        if supported * combined <= 0:
+            return "unknown", 0., None
+        score = .5 + (1/(1+np.exp(-abs(supported)))-.5)*np.average(reliability, weights=weights)
         if score < threshold:
             return "unknown", 0., None
         return "male" if combined > 0 else "female", float(score), points[int(np.argmax(agree))]
